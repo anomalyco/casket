@@ -21,6 +21,14 @@ The stable manifest is `https://anoma.ly/release/casket/cli/stable.json`. `caske
 2. The reviewed `github/casket-release` role must be deployed for Apple signing/notarization and the AUR and Homebrew mirrors. The GitHub environment must allow only `dev`, with the non-secret `APPLE_NOTARY_KEY_ID` and `APPLE_NOTARY_ISSUER_ID` variables. No GitHub secrets or long-lived npm tokens.
 3. An npm owner must reserve `@anomaly/casket` and bind its trusted publisher to `anomalyco/casket`, file `release.yml`, environment `release`, publish permission. After `npm login`, run `bash .github/release/bootstrap-npm.sh` interactively. It publishes only a `0.0.0` placeholder tagged `placeholder` if absent, lists existing trust, and asks npm to add the binding. Verify the result and run `npm logout`.
 
+## Resume 0.1.0
+
+The direct, AUR and Homebrew publications of 0.1.0 succeeded. Once npm trust is bound, use the following **instead of a new stable release**. It checks the pinned manifest digest from run 49421058611, publishes the original npm package and tags the original commit. This requires the original Actions artifact to be retained.
+
+```sh
+gh workflow run release.yml --ref dev -f channel=stable -f resume_010=true -f dry_run=false
+```
+
 ## Toolchain
 
 The private `toolchain-blood-0.0.2` prerelease holds the bootstrap bundle for the build job, not a Casket version. It contains the Linux Blood 0.0.2 compiler, upstream license, `std` at `06e35d0ed7106a829a53524be2e0b570153c9649` and a std-only workspace. The normalized tar before gzip matches the Thermite CI toolchain (`de9109ccf684e75223a49251c78e37771d189225cf5d4ca3186be6a7b8ec5939`). The build script pins the gzip digest and constructs a fresh standard store. Linux emits ARM64 LLVM IR; Apple Clang links it on macOS. The signing and publishing jobs verify artifact digests and do not run the payload.

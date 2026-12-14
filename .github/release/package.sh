@@ -42,6 +42,7 @@ exec "$(dirname "$p")/casket-$target" "$@"
 SH
 chmod 755 staging/pkg/bin/casket
 (cd staging/pkg && npm pack --ignore-scripts --quiet --pack-destination "$base")
+bash .github/release/npm.sh --dry-run --offline
 npm install --prefix staging/smoke --offline --ignore-scripts --no-audit --no-fund "$base/anomaly-casket-$v.tgz"
 test "$(staging/smoke/node_modules/.bin/casket --version)" = "casket $v"
 linux=$(sha256sum "$base/casket-$v-linux-x64.tar.gz" | cut -d' ' -f1)
