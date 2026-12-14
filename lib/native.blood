@@ -1,0 +1,59 @@
+namespace casket;
+
+@derive(Copy)
+@repr(C)
+pub struct Word { value: i32 }
+
+@derive(Copy)
+@repr(C)
+pub struct Pair { first: i32, second: i32 }
+
+@derive(Copy)
+@repr(C)
+pub struct PollFd { fd: i32, events: i16, ready: i16 }
+
+@derive(Copy)
+@repr(C)
+pub struct WaitInfo { words: [u64; 32] }
+
+// The executable's entry point provides this service. The calling process only
+// spawns a helper; namespace, cwd and umask changes happen in fresh children.
+pub extern service Native {
+    fn random() -> u32 = "arc4random";
+    fn uid() -> u32 = "getuid";
+    fn gid() -> u32 = "getgid";
+    fn open(path: std.ffi.CStr, flags: i32, ...mode: u32) -> i32 = "open";
+    fn write(fd: i32, data: [u8]) -> i64 = "write";
+    fn close(fd: i32) -> i32 = "close";
+    fn enter(path: std.ffi.CStr) -> i32 = "chdir";
+    fn mask(mask: u32) -> u32 = "umask";
+    fn fork() -> i32 = "fork";
+    fn end(code: i32) = "_exit";
+    fn observe(kind: i32, pid: i32, mut info: WaitInfo, flags: i32) -> i32 fails { std.os.Errno } = "waitid";
+    fn wait(pid: i32, mut status: Word, options: i32) -> i32 fails { std.os.Errno } = "waitpid";
+    fn group(pid: i32, pgid: i32) -> i32 = "setpgid";
+    fn kill(pid: i32, sig: i32) -> i32 = "kill";
+    fn exec(path: std.ffi.CStr, argv: std.Vec<str>, env: std.Vec<str>) -> i32 fails { std.os.Errno } = "execve";
+    fn sockets(domain: i32, kind: i32, protocol: i32, mut fds: Pair) -> i32 = "socketpair";
+    fn pipe(mut fds: Pair) -> i32 = "pipe";
+    fn fcntl(fd: i32, cmd: i32, ...arg: i32) -> i32 = "fcntl";
+    fn poll(mut fds: PollFd, n: std.ffi.CNfds, ms: i32) -> i32 fails { std.os.Errno } = "poll";
+    fn read_word(fd: i32, mut word: Word, n: u64) -> i64 fails { std.os.Errno } = "read";
+    fn write_word(fd: i32, mut word: Word, n: u64) -> i64 = "write";
+    fn send(fd: i32, mut word: Word, n: u64, flags: i32) -> i64 = "send";
+    @target(os = "linux") fn close_from(mut actions: std.sys.SpawnActions, start: i32) -> i32 = "posix_spawn_file_actions_addclosefrom_np";
+    @target(os = "macos") fn inherit(mut actions: std.sys.SpawnActions, fd: i32) -> i32 = "posix_spawn_file_actions_addinherit_np";
+    @target(os = "linux") fn unshare(flags: i32) -> i32 = "unshare";
+    @target(os = "linux") fn mount(src: std.ffi.CStr, target: std.ffi.CStr, kind: std.ffi.CStr, flags: u64, data: std.ffi.CStr) -> i32 = "mount";
+    @target(os = "linux") fn chroot(path: std.ffi.CStr) -> i32 = "chroot";
+    @target(os = "linux") fn hostname(name: std.ffi.CStr, n: u64) -> i32 = "sethostname";
+    @target(os = "linux") fn prctl(key: i32, ...arg: u64, b: u64, c: u64, d: u64) -> i32 = "prctl";
+    @target(os = "linux") fn rename_new(d1: i32, from: std.ffi.CStr, d2: i32, to: std.ffi.CStr, flags: u32) -> i32 = "renameat2";
+    @target(os = "macos") fn rename_excl(from: std.ffi.CStr, to: std.ffi.CStr, flags: u32) -> i32 = "renamex_np";
+}
+
+pub fn close_fd(fd: i32) needs { Native } { let _ = Native.close(fd) }
+
+pub fn cstr(s: str) -> std.ffi.CStr needs { std.mem.Arena } fails { std.Malformed } {
+    std.ffi.CStr.from_str(s)?
+}

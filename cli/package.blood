@@ -1,0 +1,1 @@
+Package { name: "cli", entry: "cli.main", src: ".", ffi: .Some { value: Ffi {} }, deps: [Dep { name: "casket", allow_ffi: true }] }

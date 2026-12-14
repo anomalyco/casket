@@ -1,0 +1,76 @@
+namespace casket;
+
+fn proc_write(path: std.ffi.CStr, text: str) -> bool needs { Native } {
+    let fd: i32 = Native.open(path, 1, 0u32)
+    if fd < 0 { return false }
+    let bytes: std.bytes.Bytes = std.bytes.Bytes.with_capacity(text.len)
+    bytes.push_str(text)
+    let n: i64 = Native.write(fd, bytes.view_of())
+    Native.close(fd) == 0 && n == text.len.to_i64()
+}
+
+// CLONE_NEWUSER | NEWNS | NEWPID | NEWIPC | NEWUTS | NEWNET.
+// The next fork creates the namespace init; the launcher stays outside it.
+pub fn linux_unshare() -> u8 needs { Native } {
+    if std.os.target_os() == 1u8 { return 31u8 }
+    let uid: u32 = Native.uid()
+    let gid: u32 = Native.gid()
+    if Native.unshare(0x7c020000) != 0 { return 31u8 }
+    if !proc_write(c"/proc/self/setgroups", "deny") ||
+       !proc_write(c"/proc/self/uid_map", "0 ${uid} 1\n") ||
+       !proc_write(c"/proc/self/gid_map", "0 ${gid} 1\n") { return 32u8 }
+    if Native.mount(c"none", c"/", c"none", 278528u64, c"") != 0 { return 33u8 }
+    if Native.hostname(c"casket", 6u64) != 0 { return 34u8 }
+    0u8
+}
+
+fn bind(src: str, dst: str, writable: bool) -> bool needs { Native, std.mem.Arena } fails { std.Malformed } {
+    if std.os.target_os() == 1u8 { return false }
+    let from: std.ffi.CStr = cstr(src)?
+    let to: std.ffi.CStr = cstr(dst)?
+    if Native.mount(from, to, c"none", 4096u64, c"") != 0 { return false }
+    // Remount only the new bind, always nodev/nosuid.
+    let flags: u64 = if writable { 4134u64 } else { 4135u64 }
+    Native.mount(from, to, c"none", flags, c"") == 0
+}
+
+fn mount_file(path: str) needs { Native, std.mem.Arena } fails { std.Malformed, Problem } {
+    let fd: i32 = Native.open(cstr(path)?, 193, 384u32)
+    if fd < 0 { fail problem("creating mount point: $path") }
+    close_fd(fd)
+}
+
+pub fn linux_root(plan: Plan) -> u8 needs { Native, std.sys.Fs, std.mem.Arena } fails { std.Malformed, std.sys.IoError, Problem } {
+    if std.os.target_os() == 1u8 { return 35u8 }
+    let root: str = "${plan.base}/root"
+    let top: std.ffi.CStr = cstr(root)?
+    if Native.mount(c"tmpfs", top, c"tmpfs", 6u64, c"mode=0755") != 0 { return 35u8 }
+    for m in plan.mounts {
+        let dst: str = "${root}${m.path}"
+        if m.file {
+            let pieces: std.Vec<str> = std.text.split(m.path, "/")
+            let dir: str = "${root}"
+            for i: u64 in 1..(pieces.len() - 1u64) { dir.push("/"); dir.push(pieces[i]) }
+            std.sys.Fs.make_dir_all(dir)?
+            mount_file(dst)?
+        } else {
+            std.sys.Fs.make_dir_all(dst)?
+        }
+        if !bind(m.host, dst, m.writable)? { fail problem("bind: ${m.path}") }
+    }
+    std.sys.Fs.create_dir("${root}/dev")?
+    let devices: std.Vec<str> = ["null", "zero", "urandom", "random"]
+    for dev in devices {
+        let path: str = "${root}/dev/$dev"
+        mount_file(path)?
+        if Native.mount(cstr("/dev/$dev")?, cstr(path)?, c"none", 4096u64, c"") != 0 { return 36u8 }
+    }
+    std.sys.Fs.create_dir("${root}/proc")?
+    if Native.mount(c"proc", cstr("${root}/proc")?, c"proc", 15u64, c"") != 0 { return 37u8 }
+    if Native.mount(c"tmpfs", top, c"tmpfs", 39u64, c"") != 0 { return 38u8 }
+    if Native.chroot(top) != 0 || Native.enter(c"/") != 0 { return 39u8 }
+    // no_new_privs; don't reacquire namespace capabilities on exec as uid 0.
+    if Native.prctl(38,1u64,0u64,0u64,0u64) != 0 ||
+       Native.prctl(28,3u64,0u64,0u64,0u64) != 0 { return 40u8 }
+    0u8
+}

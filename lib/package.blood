@@ -1,0 +1,42 @@
+Package {
+    name: "casket"
+    src: "."
+    ffi: .Some { value: Ffi {
+        symbols: [
+            "_exit",
+            "arc4random",
+            "chdir",
+            "chmod",
+            "chroot",
+            "close",
+            "execve",
+            "fcntl",
+            "fork",
+            "getgid",
+            "getuid",
+            "kill",
+            "mount",
+            "open",
+            "pipe",
+            "poll",
+            "posix_spawn_file_actions_addclosefrom_np",
+            "posix_spawn_file_actions_addinherit_np",
+            "prctl",
+            "read",
+            "renameat2",
+            "renamex_np",
+            "sandbox_init_with_parameters",
+            "send",
+            "sethostname",
+            "setpgid",
+            "socketpair",
+            "symlink",
+            "umask",
+            "unshare",
+            "utimensat",
+            "waitid",
+            "waitpid",
+            "write",
+        ]
+    } }
+}

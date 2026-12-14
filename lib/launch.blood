@@ -1,0 +1,142 @@
+namespace casket;
+
+@derive(Copy)
+pub enum Cancel {
+    Never,
+    Readable { fd: i32 },
+    PendingSignals,
+}
+
+pub fn requested(cancel: Cancel) -> bool needs { Native, std.sys.ProcSys } {
+    match cancel {
+        Cancel.Never => false,
+        Cancel.Readable { fd } => ready(fd, 0),
+        Cancel.PendingSignals => {
+            let pending: std.sys.SigSet = std.sys.SigSet { words: [0; 16] }
+            std.sys.ProcSys.sigpending(mut pending) != 0 || (pending.words[0] & std.sys.BATCH_GUARD_BITS) != 0
+        },
+    }
+}
+
+pub enum Outcome {
+    Exited { code: u8 },
+    Signaled { signal: u8 },
+    Cancelled,
+    Unsettled { workspace: str },
+}
+
+fn stage_error(code: i32) -> Problem {
+    if code >= 1000 {
+        let reason: str = (std.os.Errno { code: code - 1000 }).message()
+        return problem("exec failed: $reason (check executable and dynamic loader)")
+    }
+    let stage: str = match code {
+        31 => "unsupported: Linux user, mount, PID or network namespaces",
+        32 => "mapping uid/gid",
+        33 => "private mount propagation",
+        34 => "hostname",
+        35 => "mounting tmpfs root",
+        36 => "mounting devices",
+        37 => "mounting proc",
+        38 => "sealing filesystem root",
+        39 => "entering root",
+        40 => "dropping privileges",
+        41 => "creating process group",
+        42 => "changing cwd",
+        43 => "exec failed (check executable, permissions and loader)",
+        44 => "creating exec status pipe",
+        45 => "fork",
+        46 => "malformed path",
+        47 => "invalid request",
+        48 => "filesystem setup",
+        51 => "unsupported: Darwin sandbox policy",
+        70 => "control channel closed",
+        71 => "supervisor lost",
+        72 => "process group not settled",
+        _ => "helper launch",
+    }
+    problem("$stage (stage $code)")
+}
+
+fn actions(mut files: std.sys.SpawnActions, mut attrs: std.sys.SpawnAttrs, fd: i32) -> bool needs { Native, std.sys.ProcSys } {
+    if std.sys.ProcSys.actions_open(mut files, 0, "/dev/null", 0, 0u16) != 0 ||
+       std.sys.ProcSys.actions_dup(mut files, fd, 3) != 0 { return false }
+    let flags: i16 = 10i16
+    if std.os.linux() {
+        if Native.close_from(mut files, 4) != 0 { return false }
+    } else {
+        flags = 16394i16
+        if Native.inherit(mut files, 1) != 0 || Native.inherit(mut files, 2) != 0 { return false }
+    }
+    let clear: std.sys.SigSet = std.sys.SigSet { words: [0; 16] }
+    std.sys.ProcSys.attrs_sigmask(mut attrs, mut clear) == 0 &&
+    std.sys.ProcSys.attrs_flags(mut attrs, flags) == 0 &&
+    std.sys.ProcSys.attrs_pgroup(mut attrs, 0) == 0
+}
+
+fn spawn(exe: str, base: str, fd: i32) -> i32 needs { Native, std.sys.ProcSys } {
+    let files: std.sys.SpawnActions = std.sys.SpawnActions { words: [0; 12] }
+    let attrs: std.sys.SpawnAttrs = std.sys.SpawnAttrs { words: [0; 48] }
+    if std.sys.ProcSys.actions_init(mut files) != 0 { return -1 }
+    if std.sys.ProcSys.attrs_init(mut attrs) != 0 {
+        let _ = std.sys.ProcSys.actions_destroy(mut files)
+        return -1
+    }
+    let pid: std.sys.SpawnPid = std.sys.SpawnPid { value: -1 }
+    let rc: i32 = -1
+    if actions(mut files, mut attrs, fd) {
+        let argv: std.Vec<str> = [exe.clone(), "--casket-helper", base.clone()]
+        let env: std.Vec<str> = std.Vec.new()
+        let acts: std.Option<std.sys.SpawnActions> = std.Option.Some { value: files.clone() }
+        let settings: std.Option<std.sys.SpawnAttrs> = std.Option.Some { value: attrs.clone() }
+        rc = try { std.sys.ProcSys.spawn_attrs(mut pid, exe, acts, settings, argv, env)? }
+            catch { std.os.Errno { code } => code }
+    }
+    let _ = std.sys.ProcSys.attrs_destroy(mut attrs)
+    let _ = std.sys.ProcSys.actions_destroy(mut files)
+    if rc == 0 { pid.value } else { -1 }
+}
+
+// The parent keeps the only other end of fd 3. Losing it cancels this
+// attempt even when the embedding caller is killed rather than unwound.
+pub fn launch(exe: str, base: str, cancel: Cancel) -> Outcome needs { Native, std.sys.ProcSys } fails { Problem } {
+    if requested(cancel) { return Outcome.Cancelled }
+    let pair: Pair = Pair { first: -1, second: -1 }
+    let kind: i32 = if std.os.linux() { 524289 } else { 1 }
+    if Native.sockets(1, kind, 0, mut pair) != 0 { fail problem("creating control socket") }
+    if Native.fcntl(pair.first, 2, 1) < 0 || Native.fcntl(pair.second, 2, 1) < 0 || pair.second <= 3 {
+        close_fd(pair.first)
+        close_fd(pair.second)
+        fail problem("control descriptor setup (requires open standard streams)")
+    }
+    let pid: i32 = spawn(exe, base, pair.second)
+    close_fd(pair.second)
+    if pid <= 0 {
+        close_fd(pair.first)
+        fail problem("spawning helper")
+    }
+    let cancelled: bool = requested(cancel)
+    let status: i32 = -71
+    if !cancelled && send_word(pair.first, 1) {
+        if !(cancel is Cancel.Never) {
+            loop {
+                if requested(cancel) { cancelled = true; break }
+                if ready(pair.first, 10) { break }
+                continue
+            }
+        }
+        if !cancelled { status = receive(pair.first, -71) }
+    }
+    close_fd(pair.first)
+    let ended: i32 = reap(pid)
+    if ended < 0 || (ended & 127) != 0 { return Outcome.Unsettled { workspace: base.clone() } }
+    let code: i32 = (ended >> 8) & 255
+    if cancelled && (code == 70 || code == 0) { return Outcome.Cancelled }
+    if code == 71 || code == 72 || (code == 0 && (status == -71 || status == -72)) {
+        return Outcome.Unsettled { workspace: base.clone() }
+    }
+    if code != 0 { fail stage_error(code) }
+    if status < 0 { fail stage_error(-status) }
+    if (status & 127) != 0 { return Outcome.Signaled { signal: (status & 127).to_u8() } }
+    Outcome.Exited { code: ((status >> 8) & 255).to_u8() }
+}

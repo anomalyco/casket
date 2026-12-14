@@ -1,0 +1,43 @@
+namespace cli;
+
+fn dispatch() -> u8 needs { casket.Native, casket.CopySys, casket.DarwinSys, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.ProcSys, std.mem.Arena } fails { casket.Problem, std.Malformed, std.sys.IoError, std.json.Bad } {
+    let command: str = std.sys.Env.arg(0) ?? ""
+    if command == "--help" || command == "-h" {
+        std.sys.Stdio.eprintln("usage: casket run ACTION.json /absolute/output")
+        return 0u8
+    }
+    let file: str = std.sys.Env.arg(1) ?? ""
+    if command == "--casket-helper" { return casket.helper(file)? }
+    let output: str = std.sys.Env.arg(2) ?? ""
+    if command != "run" || file == "" || output == "" || std.sys.Env.arg(3) is std.Option.Some { .. } {
+        std.sys.Stdio.eprintln("usage: casket run ACTION.json /absolute/output")
+        return 125u8
+    }
+    if std.sys.Fs.stat(file)?.len > 8388608u64 { fail casket.problem("action exceeds 8 MiB") }
+    let action: casket.Action = std.json.decode<casket.Action>(std.sys.Fs.read_text(file)?)?
+    // Hold termination signals only in the CLI; library callers own signal policy.
+    let prior: std.sys.SigSet = std.sys.SigSet { words: [0; 16] }
+    let guard: std.sys.SigSet = std.sys.SigSet { words: [0; 16] }
+    guard.words[0] = std.sys.BATCH_GUARD_BITS
+    if std.sys.ProcSys.sigmask(std.sys.SIG_BLOCK, mut guard, mut prior) != 0 { fail casket.problem("signal mask") }
+    match casket.run(std.sys.Process.self_path()?, action, output, casket.Cancel.PendingSignals)? {
+        casket.Outcome.Exited { code } => code,
+        casket.Outcome.Signaled { signal } => 128u8 + signal,
+        casket.Outcome.Cancelled => 130u8,
+        casket.Outcome.Unsettled { workspace } => {
+            std.sys.Stdio.eprintln("casket: supervisor lost or workers still running; retained $workspace")
+            125u8
+        },
+    }
+}
+
+pub fn main() -> u8 {
+    provide { casket.Native, casket.CopySys, casket.DarwinSys, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.ProcSys, std.mem.Arena } {
+        try { dispatch()? } catch {
+            casket.Problem { message } => { std.sys.Stdio.eprintln("casket: $message"); 125u8 },
+            std.Malformed { at } => { std.sys.Stdio.eprintln("casket: malformed text at $at"); 125u8 },
+            std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("casket: $path: $kind"); 125u8 },
+            std.json.Bad { at, field, .. } => { std.sys.Stdio.eprintln("casket: invalid JSON at $at ($field)"); 125u8 },
+        }
+    }
+}

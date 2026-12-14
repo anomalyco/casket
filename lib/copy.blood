@@ -1,0 +1,130 @@
+namespace casket;
+
+/// Fixed-epoch timestamp pair passed to `utimensat(2)`: the layout of C's
+/// `struct timespec[2]` on Linux and macOS (two 64-bit time_t/tv_nsec words).
+@derive(Copy)
+@repr(C)
+priv struct CopyTimes {
+    atime_sec: i64,
+    atime_nsec: i64,
+    mtime_sec: i64,
+    mtime_nsec: i64,
+}
+
+/// Native filesystem calls used by [[casket.copy_tree]] beyond `std.sys.Fs`:
+/// symlink creation, mode normalization, and fixed timestamps.
+@target(os = "linux", os = "macos")
+pub extern service CopySys {
+    fn symlink(target: std.ffi.CStr, link: std.ffi.CStr) -> i32 fails { std.os.Errno } = "symlink";
+    fn chmod(path: std.ffi.CStr, mode: u32) -> i32 fails { std.os.Errno } = "chmod";
+    fn utimensat(dirfd: i32, path: std.ffi.CStr, times: CopyTimes, flags: i32) -> i32 fails { std.os.Errno } = "utimensat";
+}
+
+priv const COPY_MODE_FILE: u32 = 384u32;
+priv const COPY_MODE_FILE_EXEC: u32 = 448u32;
+priv const COPY_MODE_DIR: u32 = 448u32;
+priv const COPY_EXEC_BITS: u16 = 73u16;
+
+/// Sets permission bits on a freshly created regular file or directory in the
+/// private destination tree. Never called on a symlink.
+priv fn copy_set_mode(path: str, mode: u32) needs { CopySys, std.mem.Arena } fails { std.sys.IoError, std.Malformed } {
+    let cpath: std.ffi.CStr = std.ffi.CStr.from_str(path)?
+    try {
+        let _ = CopySys.chmod(cpath, mode)?;
+    } catch {
+        std.os.Errno { code } => fail std.sys.io_of(code, path),
+    }
+}
+
+/// Stamps a created entry with the fixed epoch (1970-01-01T00:00:00Z).
+/// Symlinks are stamped with `AT_SYMLINK_NOFOLLOW` so their target is never touched.
+priv fn copy_stamp(path: str, is_link: bool) needs { CopySys, std.mem.Arena } fails { std.sys.IoError, std.Malformed } {
+    let cpath: std.ffi.CStr = std.ffi.CStr.from_str(path)?
+    let times: CopyTimes = CopyTimes {
+        atime_sec: 0i64,
+        atime_nsec: 0i64,
+        mtime_sec: 0i64,
+        mtime_nsec: 0i64,
+    };
+    let flags: i32 = if is_link { std.os.AT_SYMLINK_NOFOLLOW } else { 0i32 };
+    try {
+        let _ = CopySys.utimensat(std.os.AT_FDCWD, cpath, times, flags)?;
+    } catch {
+        std.os.Errno { code } => fail std.sys.io_of(code, path),
+    }
+}
+
+/// Recreates a symbolic link with the exact target text read from the source.
+priv fn copy_link_text(target: str, path: str) needs { CopySys, std.mem.Arena } fails { std.sys.IoError, std.Malformed } {
+    let ctarget: std.ffi.CStr = std.ffi.CStr.from_str(target)?
+    let clink: std.ffi.CStr = std.ffi.CStr.from_str(path)?
+    try {
+        let _ = CopySys.symlink(ctarget, clink)?;
+    } catch {
+        std.os.Errno { code } => fail std.sys.io_of(code, path),
+    }
+}
+
+/// Copies one regular file's bytes through `std.sys.Fs.copy_file`, then normalizes
+/// its permissions to owner read/write, keeping owner execute iff the source had any
+/// execute bit, and stamps it with the fixed epoch.
+priv fn copy_regular(src: str, dst: str, st: std.sys.Stat) needs { std.sys.Fs, CopySys, std.mem.Arena } fails { std.sys.IoError, std.Malformed } {
+    let _ = std.sys.Fs.copy_file(src, dst)?;
+    let mode: u32 = if (st.mode & COPY_EXEC_BITS) != 0u16 {
+        COPY_MODE_FILE_EXEC
+    } else {
+        COPY_MODE_FILE
+    };
+    copy_set_mode(dst, mode)?
+    copy_stamp(dst, false)?
+}
+
+/// Recursively copies the directory `src` into the already-created private
+/// directory `dst`. Entry kinds are read with `stat` (lstat), so symlinks are
+/// never followed and unsupported special files are refused.
+priv fn copy_children(src: str, dst: str) needs { std.sys.Fs, CopySys, std.mem.Arena } fails { std.sys.IoError, std.Malformed } {
+    let entries: std.Vec<std.sys.DirEntry> = std.sys.Fs.list(src)?;
+    for entry in entries {
+        let spath: str = std.path.join(src, entry.name)
+        let dpath: str = std.path.join(dst, entry.name)
+        let st: std.sys.Stat = std.sys.Fs.stat(spath)?
+        provide { std.mem.Arena } {
+            match st.kind {
+                std.sys.FileKind.File => {
+                    copy_regular(spath, dpath, st)?
+                },
+                std.sys.FileKind.Dir => {
+                    std.sys.Fs.create_dir_mode(dpath, COPY_MODE_DIR)?
+                    copy_set_mode(dpath, COPY_MODE_DIR)?
+                    copy_children(spath, dpath)?
+                    copy_stamp(dpath, false)?
+                },
+                std.sys.FileKind.Symlink => {
+                    let target: str = std.sys.Fs.read_link(spath)?
+                    copy_link_text(target, dpath)?
+                    copy_stamp(dpath, true)?
+                },
+                std.sys.FileKind.Other => {
+                    fail std.sys.io(std.sys.IoKind.Invalid, spath)
+                },
+            }
+        }
+    }
+}
+
+/// Recursively copies the sealed directory tree at `src` to the absent path
+/// `dst` (whose parent must exist). Regular files are byte-copied through
+/// `std.sys.Fs.copy_file`, directories are recreated owner-only writable, and
+/// symlinks are recreated from their exact link text without following them.
+/// Every output entry gets a fixed epoch timestamp; unsupported special files
+/// fail with `std.sys.IoKind.Invalid`. Source bytes and modes are never modified.
+pub fn copy_tree(src: str, dst: str) needs { std.sys.Fs, CopySys, std.mem.Arena } fails { std.sys.IoError, std.Malformed } {
+    let st: std.sys.Stat = std.sys.Fs.stat(src)?
+    if !(st.kind is std.sys.FileKind.Dir) {
+        fail std.sys.io(std.sys.IoKind.Invalid, src)
+    };
+    std.sys.Fs.create_dir_mode(dst, COPY_MODE_DIR)?
+    copy_set_mode(dst, COPY_MODE_DIR)?
+    copy_children(src, dst)?
+    copy_stamp(dst, false)?
+}

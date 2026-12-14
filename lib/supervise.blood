@@ -1,0 +1,153 @@
+namespace casket;
+
+// One local control socket, passed only to the fresh helper. A short frame or
+// EOF is never interpreted as a successful launch.
+pub fn send_word(fd: i32, value: i32) -> bool needs { Native } {
+    let msg: Word = Word { value }
+    let quiet: i32 = if std.os.target_os() == 0u8 { 16384 } else { 524288 }
+    Native.send(fd, mut msg, 4u64, quiet) == 4
+}
+
+pub fn receive(fd: i32, fallback: i32) -> i32 needs { Native } {
+    let msg: Word = Word { value: 0 }
+    loop {
+        let n: i64 = try { Native.read_word(fd, mut msg, 4u64)? }
+            catch { std.os.Errno { code } => if code == 4 { -2i64 } else { -1i64 } }
+        if n == -2i64 { continue }
+        break if n == 4 { msg.value } else { fallback }
+    }
+}
+
+pub fn ready(fd: i32, ms: i32) -> bool needs { Native } {
+    let event: PollFd = PollFd { fd, events: 1i16, ready: 0i16 }
+    let n: i32 = try { Native.poll(mut event, std.ffi.CNfds.from_u64(1), ms)? }
+        catch { std.os.Errno { code } => if code == 4 { 0 } else { -1 } }
+    n != 0
+}
+
+pub fn reap(pid: i32) -> i32 needs { Native } {
+    let status: Word = Word { value: 0 }
+    loop {
+        let got: i32 = try { Native.wait(pid, mut status, 0)? }
+            catch { std.os.Errno { code } => if code == 4 { -2 } else { -1 } }
+        if got == -2 { continue }
+        break if got == pid { status.value } else { -1 }
+    }
+}
+
+fn target(plan: Plan) -> i32 needs { Native, DarwinSys, std.mem.Arena } fails { std.Malformed } {
+    if Native.group(0, 0) != 0 { return 41 }
+    let _ = Native.mask(18u32)
+    if Native.enter(cstr(plan.cwd)?) != 0 { return 42 }
+    let exe: std.ffi.CStr = cstr(plan.argv[0])?
+    if std.os.target_os() == 1u8 {
+        let rc: u8 = darwin_enter(plan)?
+        if rc != 0 { return rc.to_i32() }
+    }
+    try {
+        let _ = Native.exec(exe, plan.argv, plan.env)?
+        43
+    } catch { std.os.Errno { code } => 1000 + code }
+}
+
+// Observe exit without releasing the group leader's PID. Only signal a group
+// while its identity is pinned. A non-empty group after cleanup is not success.
+fn monitor(pid: i32) -> i32 needs { Native } {
+    // WEXITED | WNOHANG | WNOWAIT. The first siginfo word contains si_signo.
+    let flags: i32 = if std.os.target_os() == 0u8 { 0x01000005 } else { 0x25 }
+    let cancelled: bool = false
+    let failed: bool = false
+    loop {
+        let info: WaitInfo = WaitInfo { words: [0; 32] }
+        let rc: i32 = try { Native.observe(1, pid, mut info, flags)? }
+            catch { std.os.Errno { code } => if code == 4 { 0 } else { -1 } }
+        if rc != 0 { failed = true; break }
+        if info.words[0] != 0u64 { break }
+        if ready(3, 5) { cancelled = true; break }
+        continue
+    }
+    let _ = Native.kill(-pid, 9)
+    if cancelled || failed { let _ = Native.kill(pid, 9) }
+    let status: i32 = reap(pid)
+    if cancelled { return -70 }
+    if failed || status < 0 { return -71 }
+    if std.os.macos() {
+        // Detached workers are outside the cooperative contract.
+        for _ in 0..100u64 {
+            if Native.kill(-pid, 0) != 0 { return status }
+            if ready(3, 5) { return -70 }
+        }
+        return -72
+    }
+    status
+}
+
+fn supervise(plan: Plan) -> i32 needs { Native, DarwinSys, std.mem.Arena } {
+    if ready(3, 0) { return -70 }
+    let errors: Pair = Pair { first: -1, second: -1 }
+    if Native.pipe(mut errors) != 0 { return -44 }
+    if Native.fcntl(errors.second, 2, 1) < 0 { return -44 }
+    let pid: i32 = Native.fork()
+    if pid < 0 { return -45 }
+    if pid == 0 {
+        close_fd(3)
+        close_fd(errors.first)
+        let code: i32 = try { target(plan)? } catch { std.Malformed { .. } => 46 }
+        let msg: Word = Word { value: code }
+        let _ = Native.write_word(errors.second, mut msg, 4u64)
+        Native.end(127)
+        return -46
+    }
+    close_fd(errors.second)
+    let _ = Native.group(pid, pid)
+    let status: i32 = monitor(pid)
+    let stage: i32 = receive(errors.first, 0)
+    close_fd(errors.first)
+    if status < 0 { return status }
+    if stage != 0 { return -stage }
+    status
+}
+
+fn serve(plan: Plan) -> u8 needs { Native, DarwinSys, std.mem.Arena, std.sys.Fs } fails { std.sys.IoError, std.Malformed, Problem } {
+    if std.os.target_os() == 0u8 {
+        let rc: u8 = linux_root(plan)?
+        if rc != 0 { return rc }
+    }
+    let status: i32 = supervise(plan)
+    if !send_word(3, status) || status == -70 { return 70u8 }
+    0u8
+}
+
+fn isolated(plan: Plan) -> u8 needs { Native, DarwinSys, std.mem.Arena, std.sys.Fs, std.sys.Stdio } {
+    try { serve(plan)? } catch {
+        Problem { message } => { std.sys.Stdio.eprintln("casket: $message"); 48u8 },
+        std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("casket: $path: $kind"); 48u8 },
+        std.Malformed { .. } => 46u8,
+    }
+}
+
+fn linux_dispatch(plan: Plan) -> u8 needs { Native, DarwinSys, std.mem.Arena, std.sys.Fs, std.sys.Stdio } {
+    let code: u8 = linux_unshare()
+    if code != 0 { return code }
+    let init: i32 = Native.fork()
+    if init < 0 { return 45u8 }
+    if init == 0 {
+        let rc: u8 = isolated(plan)
+        Native.end(rc.to_i32())
+        return rc
+    }
+    // waitpid of namespace init fences all surviving namespace processes.
+    let status: i32 = reap(init)
+    if status < 0 || (status & 127) != 0 { return 71u8 }
+    ((status >> 8) & 255).to_u8()
+}
+
+pub fn helper(base: str) -> u8 needs { Native, DarwinSys, std.mem.Arena, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+    if receive(3, -1) != 1 { return 70u8 }
+    let path: str = "${base}/request"
+    if std.sys.Fs.stat(path)?.len > 8388608u64 { return 47u8 }
+    let plan: Plan = std.json.decode<Plan>(std.sys.Fs.read_text(path)?)?
+    if plan.base != base { return 47u8 }
+    std.sys.Fs.remove(path)?
+    if std.os.target_os() == 0u8 { linux_dispatch(plan) } else { isolated(plan) }
+}

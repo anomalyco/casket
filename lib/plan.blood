@@ -1,0 +1,134 @@
+namespace casket;
+
+pub struct Problem { message: str }
+
+pub fn problem(message: str) -> Problem { Problem { message: message.clone() } }
+
+fn plain(s: str) -> bool {
+    std.text.find_byte_in(s, 0, s.len, 0u8) == s.len
+}
+
+fn relative(s: str) -> bool {
+    if s == "" || !plain(s) { return false }
+    for part in std.text.split(s, "/") {
+        if part == "" || part == "." || part == ".." { return false }
+    }
+    true
+}
+
+fn absolute(s: str) -> bool {
+    s.starts_with("/") && s != "/" && !s.ends_with("/") && !s.contains("//") &&
+    !s.contains("/../") && !s.contains("/./") && !s.ends_with("/..") && !s.ends_with("/.") && plain(s)
+}
+
+fn includes(parent: str, child: str) -> bool {
+    child == parent || child.starts_with("${parent}/")
+}
+
+fn find(roots: std.Vec<Root>, name: str) -> u64 fails { Problem } {
+    for i: u64 in 0..roots.len() {
+        if roots[i].name == name { return i }
+    }
+    fail problem("unknown root: $name")
+}
+
+fn render(value: Value, roots: std.Vec<Root>, mounts: std.Vec<Mount>) -> str fails { Problem } {
+    if !plain(value.text) { fail problem("NUL in literal") }
+    if value.root == "" {
+        if value.suffix != "" { fail problem("suffix without root") }
+        return value.text.clone()
+    }
+    let i: u64 = find(roots, value.root)?
+    let path: str = mounts[i].path
+    if value.suffix == "" { return "${value.text}${path}" }
+    if mounts[i].file || !relative(value.suffix) { fail problem("invalid suffix for ${value.root}") }
+    "${value.text}${path}/${value.suffix}"
+}
+
+fn check_roots(a: Action) fails { Problem } {
+    if a.network != "off" { fail problem("unsupported: network must be off") }
+    if a.argv.len() == 0 || a.argv[0].root == "" || a.argv[0].text != "" { fail problem("executable must be a rooted path") }
+    if a.cwd.root == "" || a.cwd.text != "" { fail problem("cwd must be a rooted path") }
+    for i: u64 in 0..a.roots.len() {
+        let r: Root = a.roots[i]
+        if !relative(r.name) || r.name.contains("/") || r.name.len > 120 { fail problem("invalid root name: ${r.name}") }
+        for j: u64 in 0..i {
+            if a.roots[j].name == r.name { fail problem("duplicate root: ${r.name}") }
+        }
+        if r.at != "" && !absolute(r.at) { fail problem("invalid exact path: ${r.at}") }
+        if r.kind == "read" {
+            if !absolute(r.source) { fail problem("read root requires an absolute source: ${r.name}") }
+        } else if r.kind == "copy" {
+            let k: u64 = find(a.roots, r.source)?
+            if a.roots[k].kind != "read" { fail problem("copy must reference a read root") }
+        } else if (r.kind != "empty" && r.kind != "output") || r.source != "" {
+            fail problem("invalid root: ${r.name}")
+        }
+        if !std.os.linux() && r.at != "" && r.kind != "read" { fail problem("unsupported: exact writable path on Darwin") }
+    }
+}
+
+// Resolve every reference before making writable trees or starting the helper.
+pub fn prepare(a: Action, base: str) -> Plan needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    check_roots(a)?
+    let mounts: std.Vec<Mount> = std.Vec.new()
+    for r in a.roots {
+        let writable: bool = r.kind != "read"
+        let host: str = if !writable {
+            std.sys.Fs.resolve(r.source)?
+        } else if r.kind == "output" {
+            "${base}/outputs/${r.name}"
+        } else {
+            "${base}/private/${r.name}"
+        }
+        let file: bool = false
+        if !writable {
+            if host == "/" || includes(host, base) { fail problem("input contains staging directory: $host") }
+            let info: std.sys.Stat = std.sys.Fs.stat(host)?
+            file = info.kind == std.sys.FileKind.File
+            if !file && info.kind != std.sys.FileKind.Dir { fail problem("unsupported input: $host") }
+        }
+        let path: str = if std.os.linux() {
+            if r.at == "" { "/casket/${r.name}" } else { r.at.clone() }
+        } else {
+            if r.at != "" && r.at != host { fail problem("unsupported: exact path ${r.at} differs from $host") }
+            host.clone()
+        }
+        if std.os.linux() && (includes("/proc", path) || includes("/dev", path)) { fail problem("reserved root: $path") }
+        for other in mounts {
+            if includes(other.path, path) || includes(path, other.path) { fail problem("overlapping root: $path") }
+        }
+        mounts.push(Mount { host, path, writable, file })
+    }
+    let argv: std.Vec<str> = std.Vec.new()
+    for v in a.argv { argv.push(render(v, a.roots, mounts)?) }
+    let cwd: str = render(a.cwd, a.roots, mounts)?
+    let env: std.Vec<str> = std.Vec.new()
+    for i: u64 in 0..a.env.len() {
+        let e: Variable = a.env[i]
+        if e.name == "" || !plain(e.name) || e.name.contains("=") { fail problem("invalid environment name") }
+        for j: u64 in 0..i {
+            if a.env[j].name == e.name { fail problem("duplicate environment name: ${e.name}") }
+        }
+        let val: str = render(e.value, a.roots, mounts)?
+        env.push("${e.name}=${val}")
+    }
+    Plan { base: base.clone(), mounts, argv, cwd, env }
+}
+
+pub fn materialize(a: Action, plan: Plan) needs { std.sys.Fs, CopySys, std.mem.Arena } fails { std.sys.IoError, std.Malformed, Problem } {
+    std.sys.Fs.create_dir("${plan.base}/outputs")?
+    std.sys.Fs.create_dir("${plan.base}/private")?
+    if std.os.linux() { std.sys.Fs.create_dir("${plan.base}/root")? }
+    for i: u64 in 0..a.roots.len() {
+        let r: Root = a.roots[i]
+        let m: Mount = plan.mounts[i]
+        if r.kind == "copy" {
+            let idx: u64 = find(a.roots, r.source)?
+            if plan.mounts[idx].file { fail problem("copy requires a directory") }
+            copy_tree(plan.mounts[idx].host, m.host)?
+        } else if m.writable {
+            std.sys.Fs.create_dir(m.host)?
+        }
+    }
+}

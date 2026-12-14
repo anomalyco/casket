@@ -1,0 +1,78 @@
+namespace casket;
+
+@target(os = "macos")
+pub extern service DarwinSys {
+    fn sandbox_init_with_parameters(profile: std.ffi.CStr, flags: u64, parameters: std.Vec<str>, error: u64) -> i32 = "sandbox_init_with_parameters";
+}
+
+priv const DARWIN_PROFILE_BASE: str = "(version 1)\n(deny default)\n(deny network*)\n(deny file-test-existence (with errno ENOENT))\n(deny file-read* (with errno ENOENT))\n(import \"dyld-support.sb\")\n(allow mach-bootstrap)\n(allow syscall*)\n(allow sysctl-read)\n(allow process-fork)\n(allow signal (target same-sandbox))\n(allow file-test-existence file-read* file-map-executable (subpath \"/usr/lib\") (subpath \"/System/Library\"))\n(allow file-test-existence file-read* file-write* (literal \"/dev/null\"))\n(allow file-test-existence file-read* (literal \"/dev/urandom\") (literal \"/dev/random\") (literal \"/dev/zero\"))\n";
+
+priv fn check_no_nul(s: str) fails { std.Malformed } {
+    for i: u64 in 0u64..s.len {
+        if s.byte(i) == 0u8 { fail std.Malformed { at: i } }
+    }
+}
+
+priv fn remember_ancestors(mut ancestors: std.Vec<str>, path: str) fails { std.Malformed } {
+    check_no_nul(path)?
+    if !ancestors.contains("/") { ancestors.push("/") }
+    if path.len == 0u64 || path.byte(0u64) != 47u8 { return () }
+    for i: u64 in 1u64..path.len {
+        if path.byte(i) == 47u8 {
+            let p: str = path[0u64..i].clone()
+            if !ancestors.contains(p) { ancestors.push(p) }
+        }
+    }
+}
+
+pub fn darwin_enter(plan: Plan) -> u8 needs { DarwinSys, std.mem.Arena } fails { std.Malformed } {
+    if std.os.target_os() == 1u8 {
+        let profile: str = DARWIN_PROFILE_BASE.clone()
+        let params: std.Vec<str> = []
+        let ancestors: std.Vec<str> = []
+        let reads: str = ""
+        let writes: str = ""
+        remember_ancestors(mut ancestors, plan.base)?
+        check_no_nul(plan.cwd)?
+        for i: u64 in 0u64..plan.mounts.len() {
+            let host: str = plan.mounts[i].host.clone()
+            let writable: bool = plan.mounts[i].writable
+            let file: bool = plan.mounts[i].file
+            remember_ancestors(mut ancestors, host)?
+            let key: str = "M${i}"
+            params.push(key.clone())
+            params.push(host)
+            let entry: str = if file {
+                " (literal (param \"${key}\"))"
+            } else {
+                " (subpath (param \"${key}\"))"
+            }
+            if writable { writes.push(entry) } else { reads.push(entry) }
+        }
+        if reads.len > 0u64 {
+            profile.push("(allow file-test-existence file-read* file-map-executable process-exec")
+            profile.push(reads)
+            profile.push(")\n")
+        }
+        if writes.len > 0u64 {
+            profile.push("(allow file-test-existence file-read* file-write* file-map-executable process-exec")
+            profile.push(writes)
+            profile.push(")\n")
+        }
+        profile.push("(allow file-test-existence file-read-metadata")
+        for j: u64 in 0u64..ancestors.len() {
+            let akey: str = "A${j}"
+            params.push(akey.clone())
+            params.push(ancestors[j].clone())
+            profile.push(" (literal (param \"")
+            profile.push(akey)
+            profile.push("\"))")
+        }
+        profile.push(")\n")
+        let c_profile: std.ffi.CStr = std.ffi.CStr.from_str(profile)?
+        let rc: i32 = DarwinSys.sandbox_init_with_parameters(c_profile, 0u64, params, 0u64)
+        if rc == 0i32 { return 0u8 }
+        return 51u8
+    }
+    51u8
+}

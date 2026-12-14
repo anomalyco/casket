@@ -1,0 +1,49 @@
+namespace casket;
+
+fn handoff(base: str, dest: str) needs { Native, std.mem.Arena } fails { Problem, std.Malformed } {
+    let src: std.ffi.CStr = cstr("${base}/outputs")?
+    let dst: std.ffi.CStr = cstr(dest)?
+    let rc: i32 = if std.os.linux() {
+        Native.rename_new(-100, src, -100, dst, 1u32)
+    } else {
+        Native.rename_excl(src, dst, 4u32)
+    }
+    if rc != 0 { fail problem("cannot hand off outputs without replacing $dest") }
+}
+
+fn attempt(executable: str, action: Action, plan: Plan, dest: str, cancel: Cancel) -> Outcome needs { Native, CopySys, std.sys.Fs, std.sys.ProcSys, std.mem.Arena } fails { Problem, std.sys.IoError, std.Malformed } {
+    if requested(cancel) { return Outcome.Cancelled }
+    let request: str = std.json.encode(plan)
+    if request.len > 8388608u64 { fail problem("request exceeds 8 MiB") }
+    materialize(action, plan)?
+    std.sys.write_text("${plan.base}/request", request)?
+    let outcome: Outcome = launch(executable, plan.base, cancel)?
+    if outcome is Outcome.Exited { code } && code == 0u8 { handoff(plan.base, dest)? }
+    outcome
+}
+
+// dest is a previously absent absolute path. The complete named output set
+// moves there in a single no-replace rename. Cancellation is cooperative during staging.
+pub fn run(executable: str, action: Action, dest: str, cancel: Cancel) -> Outcome needs { std.sys.Stdio, Native, CopySys, std.sys.Fs, std.sys.ProcSys, std.mem.Arena } fails { Problem, std.sys.IoError, std.Malformed } {
+    if !executable.starts_with("/") || std.text.find_byte_in(executable, 0, executable.len, 0u8) < executable.len {
+        fail problem("expected absolute path to the casket executable")
+    }
+    if !dest.starts_with("/") || dest.ends_with("/") || dest.contains("/../") || dest.contains("/./") ||
+       std.text.find_byte_in(dest, 0, dest.len, 0u8) < dest.len { fail problem("expected absolute output directory") }
+    if std.sys.Fs.exists(dest)? { fail problem("output already exists: $dest") }
+    let path: str = std.sys.Fs.resolve(dest)?
+    let base: str = "${path}.casket-${Native.random()}-${Native.random()}"
+    let plan: Plan = prepare(action, base)?
+    std.sys.Fs.create_dir_mode(base, 448u32)?
+    let settled: bool = true
+    defer {
+        if settled {
+            try { std.sys.Fs.remove_tree(base)? } catch {
+                std.sys.IoError { kind, path } => std.sys.Stdio.eprintln("casket: cleanup failed for $path: $kind"),
+            }
+        }
+    }
+    let result: Outcome = attempt(executable, action, plan, path, cancel)?
+    if result is Outcome.Unsettled { .. } { settled = false }
+    result
+}

@@ -1,0 +1,62 @@
+namespace casket;
+
+@derive(std.Json)
+pub struct Root {
+    name: str,
+    kind: str,
+    source: str = "",
+    at: str = "",
+}
+@derive(std.Json)
+pub struct Value {
+    text: str = "",
+    root: str = "",
+    suffix: str = "",
+}
+@derive(std.Json)
+pub struct Variable {
+    name: str,
+    value: Value,
+}
+@derive(std.Json)
+pub struct Action {
+    roots: std.Vec<Root>,
+    argv: std.Vec<Value>,
+    cwd: Value,
+    env: std.Vec<Variable>,
+    network: str = "off",
+}
+@derive(std.Json)
+pub struct Mount {
+    host: str,
+    path: str,
+    writable: bool,
+    file: bool,
+}
+@derive(std.Json)
+pub struct Plan {
+    base: str,
+    mounts: std.Vec<Mount>,
+    argv: std.Vec<str>,
+    cwd: str,
+    env: std.Vec<str>,
+}
+
+/// Literal arguments are never interpreted as shell expressions.
+pub fn literal(text: str) -> Value { Value { text: text.clone() } }
+
+/// A rooted path, optionally joined to a flag ("-I", "--output=", ...).
+pub fn path(root: str, suffix: str, prefix: str) -> Value {
+    Value { text: prefix.clone(), root: root.clone(), suffix: suffix.clone() }
+}
+
+pub fn read(name: str, source: str) -> Root {
+    Root { name: name.clone(), kind: "read", source: source.clone() }
+}
+
+pub fn copy(name: str, input: str) -> Root {
+    Root { name: name.clone(), kind: "copy", source: input.clone() }
+}
+
+pub fn empty(name: str) -> Root { Root { name: name.clone(), kind: "empty" } }
+pub fn output(name: str) -> Root { Root { name: name.clone(), kind: "output" } }
