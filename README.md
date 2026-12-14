@@ -87,3 +87,7 @@ No package store, dependency resolution, cache policy, CPU/time virtualization o
 
 `python3 tests/toolchain.py "$PWD/build/casket"` builds a library and consumer, removes the build views, relocates the runtime and executes it without the compiler. On macOS this explicitly grants Command Line Tools. On Linux set `CASKET_GCC` to the absolute store path of an existing Nix GCC wrapper; the fixture enumerates its closure with `nix-store` outside Casket.
 On Linux x86-64 with a static Go SDK, `python3 tests/cross.py "$PWD/build/casket"` runs a native generator and checks the ELF architecture of an ARM64 cross build. Set `GOROOT` if your SDK is not at `/usr/lib/go`.
+
+## Releases
+
+See [Releasing Casket](RELEASING.md) for the build, signing, npm, AUR and Homebrew workflow.
