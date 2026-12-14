@@ -2,6 +2,12 @@ namespace cli;
 
 fn dispatch() -> u8 needs { casket.Native, casket.CopySys, casket.DarwinSys, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.ProcSys, std.mem.Arena } fails { casket.Problem, std.Malformed, std.sys.IoError, std.json.Bad } {
     let command: str = std.sys.Env.arg(0) ?? ""
+    if command == "--version" {
+        let text: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64)
+        text.push_str("casket 0.0.0-local\n")
+        std.sys.Stdio.write_out(text.view_of())?
+        return 0u8
+    }
     if command == "--help" || command == "-h" {
         std.sys.Stdio.eprintln("usage: casket run ACTION.json /absolute/output")
         return 0u8

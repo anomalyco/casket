@@ -1,0 +1,351 @@
+name: Release
+on:
+  push:
+    branches: [dev]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Release channel
+        type: choice
+        options: [dev, stable]
+        required: true
+        default: dev
+      bump:
+        description: Stable version bump after the first release
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+      dry_run:
+        description: Build and verify without signing or publishing
+        type: boolean
+        required: true
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: casket-${{ github.event_name == 'workflow_dispatch' && 'release' || github.ref }}
+  cancel-in-progress: false
+
+env:
+  CHANNEL: ${{ inputs.channel || 'dev' }}
+
+jobs:
+  linux:
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 20
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      linux: ${{ steps.hash.outputs.linux }}
+      ir: ${{ steps.hash.outputs.ir }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: plan
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: bash .github/release/plan.sh
+      - name: Fetch pinned Blood seed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/release/build.sh seed
+      - name: Linux binary, tests and Apple Silicon LLVM IR
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: bash .github/release/build.sh linux
+      - id: hash
+        run: |
+          echo "linux=$(sha256sum staging/casket-linux-x64 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "ir=$(sha256sum staging/mac-ir.tar.gz | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: linux
+          path: staging/casket-linux-x64
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ir
+          path: staging/mac-ir.tar.gz
+          retention-days: 1
+
+  mac:
+    needs: linux
+    runs-on: macos-15
+    timeout-minutes: 20
+    outputs:
+      digest: ${{ steps.hash.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: ir
+          path: staging
+      - env:
+          DIGEST: ${{ needs.linux.outputs.ir }}
+          VERSION: ${{ needs.linux.outputs.version }}
+        run: |
+          echo "$DIGEST  staging/mac-ir.tar.gz" | shasum -a 256 -c -
+          bash .github/release/build.sh mac
+      - id: hash
+        run: echo "digest=$(shasum -a 256 staging/casket-macos-arm64 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: mac
+          path: staging/casket-macos-arm64
+          if-no-files-found: error
+
+  sign:
+    if: github.event_name == 'workflow_dispatch' && !inputs.dry_run && github.ref == 'refs/heads/dev' && github.repository == 'anomalyco/casket'
+    needs: mac
+    runs-on: macos-15
+    timeout-minutes: 40
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      digest: ${{ steps.hash.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: /.github/release/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: mac
+          path: staging
+      - env:
+          DIGEST: ${{ needs.mac.outputs.digest }}
+        run: echo "$DIGEST  staging/casket-macos-arm64" | shasum -a 256 -c -
+      - id: aws
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        with:
+          aws-region: us-east-1
+          role-to-assume: arn:aws:iam::604439173067:role/github/casket-release
+          role-duration-seconds: 900
+          output-env-credentials: false
+          output-credentials: true
+      - name: Import Apple identity
+        env:
+          AWS_ACCESS_KEY_ID: ${{ steps.aws.outputs.aws-access-key-id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.aws.outputs.aws-secret-access-key }}
+          AWS_SESSION_TOKEN: ${{ steps.aws.outputs.aws-session-token }}
+          CASKET_TEAM_ID: 5NZ4Q7NXJ4
+        run: |
+          bash .github/release/with-secrets.sh APPLE_SIGNING_CERTIFICATE=shared/APPLE_SIGNING_CERTIFICATE APPLE_NOTARY_KEY=shared/APPLE_NOTARY_KEY \
+            -- bash .github/release/macos-credentials.sh "$RUNNER_TEMP/apple"
+      - name: Sign and notarize
+        env:
+          CASKET_NOTARY_KEY_ID: ${{ vars.APPLE_NOTARY_KEY_ID }}
+          CASKET_NOTARY_ISSUER: ${{ vars.APPLE_NOTARY_ISSUER_ID }}
+        run: bash .github/release/sign.sh
+      - if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/apple/signing.keychain-db" || true
+          rm -rf "$RUNNER_TEMP/apple"
+      - id: hash
+        run: echo "digest=$(shasum -a 256 staging/casket-macos-arm64 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: signed
+          path: staging/casket-macos-arm64
+          if-no-files-found: error
+
+  check:
+    needs: [linux, mac, sign]
+    if: >-
+      !cancelled() && needs.linux.result == 'success' && needs.mac.result == 'success' &&
+      (needs.sign.result == 'success' || needs.sign.result == 'skipped')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      digest: ${{ steps.hash.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: linux
+          path: staging
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: ${{ needs.sign.result == 'success' && 'signed' || 'mac' }}
+          path: staging
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24.24.0
+          package-manager-cache: false
+      - id: hash
+        env:
+          LINUX: ${{ needs.linux.outputs.linux }}
+          MAC: ${{ needs.sign.outputs.digest || needs.mac.outputs.digest }}
+          VERSION: ${{ needs.linux.outputs.version }}
+        run: |
+          echo "$LINUX  staging/casket-linux-x64" | sha256sum -c -
+          echo "$MAC  staging/casket-macos-arm64" | sha256sum -c -
+          bash .github/release/package.sh
+          echo "digest=$(sha256sum dist/SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: packages
+          path: dist
+          include-hidden-files: true
+          if-no-files-found: error
+
+  publish:
+    needs: [linux, sign, check]
+    if: github.event_name == 'workflow_dispatch' && !inputs.dry_run && github.ref == 'refs/heads/dev' && needs.sign.result == 'success'
+    environment: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      VERSION: ${{ needs.linux.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: /.github/release/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: packages
+          path: dist
+      - name: Verify package handoff
+        working-directory: dist
+        env:
+          DIGEST: ${{ needs.check.outputs.digest }}
+        run: |
+          [[ "$DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          echo "$DIGEST  SHA256SUMS" | sha256sum -c -
+          sha256sum --strict -c SHA256SUMS
+      - run: bash .github/release/publish.sh publish
+
+  npm:
+    needs: [linux, check, publish]
+    if: inputs.channel == 'stable' && needs.publish.result == 'success'
+    environment: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      VERSION: ${{ needs.linux.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: /.github/release/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: packages
+          path: dist
+      - name: Verify package handoff
+        working-directory: dist
+        env:
+          DIGEST: ${{ needs.check.outputs.digest }}
+        run: |
+          [[ "$DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          echo "$DIGEST  SHA256SUMS" | sha256sum -c -
+          sha256sum --strict -c SHA256SUMS
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24.24.0
+          package-manager-cache: false
+      - run: npm publish "dist/anomaly-casket-$VERSION.tgz" --tag latest --access public --ignore-scripts --provenance
+      - run: bash .github/release/publish.sh npm 'npm install -g @anomaly/casket'
+
+  mirrors:
+    needs: [linux, check, publish]
+    if: inputs.channel == 'stable' && needs.publish.result == 'success'
+    environment: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      VERSION: ${{ needs.linux.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: /.github/release/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: packages
+          path: dist
+      - name: Verify package handoff
+        working-directory: dist
+        env:
+          DIGEST: ${{ needs.check.outputs.digest }}
+        run: |
+          [[ "$DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          echo "$DIGEST  SHA256SUMS" | sha256sum -c -
+          sha256sum --strict -c SHA256SUMS
+      - id: aws
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        with:
+          aws-region: us-east-1
+          role-to-assume: arn:aws:iam::604439173067:role/github/casket-release
+          role-duration-seconds: 900
+          output-env-credentials: false
+          output-credentials: true
+      - name: Mirror stable to AUR and Homebrew
+        env:
+          AWS_ACCESS_KEY_ID: ${{ steps.aws.outputs.aws-access-key-id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.aws.outputs.aws-secret-access-key }}
+          AWS_SESSION_TOKEN: ${{ steps.aws.outputs.aws-session-token }}
+        run: |
+          bash .github/release/with-secrets.sh AUR_SSH_PRIVATE_KEY=shared/AUR_SSH_KEY HOMEBREW_TAP_DEPLOY_KEY=shared/HOMEBREW_TAP_DEPLOY_KEY \
+            -- bash -ec 'bash .github/release/push-aur.sh dist && bash .github/release/push-homebrew.sh dist/casket.rb "$VERSION"'
+      - run: |
+          bash .github/release/publish.sh aur 'yay -S casket-sandbox-bin'
+          bash .github/release/publish.sh brew 'brew install anomalyco/tap/casket'
+
+  github:
+    needs: [linux, check, mirrors, npm]
+    if: inputs.channel == 'stable' && needs.mirrors.result == 'success' && needs.npm.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: packages
+          path: dist
+      - name: Verify package handoff
+        working-directory: dist
+        env:
+          DIGEST: ${{ needs.check.outputs.digest }}
+        run: |
+          [[ "$DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          echo "$DIGEST  SHA256SUMS" | sha256sum -c -
+          sha256sum --strict -c SHA256SUMS
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.linux.outputs.version }}
+        run: |
+          [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/contents/changelog/$VERSION.md?ref=$GITHUB_SHA" --jq .content | base64 -d > notes.md
+          gh release create "v$VERSION" dist/*.tar.gz dist/*.tgz dist/SHA256SUMS -R "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "Casket $VERSION" --notes-file notes.md

@@ -50,10 +50,13 @@ def exercise(base):
     env = {"HOME": path("home"), "TMPDIR": path("tmp"), "LANG": path("", text="C")}
     runtime = []
     if sys.platform == "darwin":
-        tool = Path("/Library/Developer/CommandLineTools")
+        tool = Path(subprocess.check_output(["xcode-select", "-p"], text=True).strip()).resolve()
+        clang = Path(subprocess.check_output(["xcrun", "-f", "clang"], text=True).strip())
+        sdk = Path(subprocess.check_output(["xcrun", "--show-sdk-path"], text=True).strip())
         tools = [read("tools", tool)]
-        cc = [path("tools", "usr/bin/clang"), "-isysroot", path("tools", "SDKs/MacOSX.sdk")]
-        env["PATH"] = path("tools", "usr/bin")
+        cc = [path("tools", str(clang.relative_to(tool))), "-isysroot",
+              path("tools", str(sdk.relative_to(tool)))]
+        env["PATH"] = path("tools", str(clang.parent.relative_to(tool)))
         library = "libmsg.dylib"
         shared = ["-dynamiclib", "-install_name", "@rpath/" + library]
         rpath = "-Wl,-rpath,@loader_path/../../lib"
