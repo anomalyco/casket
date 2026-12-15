@@ -272,7 +272,8 @@ jobs:
         with:
           node-version: 24.24.0
           package-manager-cache: false
-      - run: bash .github/release/npm.sh --provenance
+      # npm rejects Sigstore provenance for private sources (E422). OIDC still authenticates the job.
+      - run: bash .github/release/npm.sh --provenance=${{ github.event.repository.visibility == 'public' }}
       - run: bash .github/release/publish.sh npm 'npm install -g @anomaly/casket'
 
   mirrors:
@@ -392,7 +393,8 @@ jobs:
         with:
           node-version: 24.24.0
           package-manager-cache: false
-      - run: bash .github/release/npm.sh --provenance
+      # npm rejects Sigstore provenance for private sources (E422). OIDC still authenticates the job.
+      - run: bash .github/release/npm.sh --provenance=${{ github.event.repository.visibility == 'public' }}
       - run: bash .github/release/publish.sh npm 'npm install -g @anomaly/casket'
 
   resume-github:
