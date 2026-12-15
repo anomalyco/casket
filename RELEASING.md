@@ -21,13 +21,9 @@ The stable manifest is `https://anoma.ly/release/casket/cli/stable.json`. `caske
 2. The reviewed `github/casket-release` role must be deployed for Apple signing/notarization and the AUR and Homebrew mirrors. The GitHub environment must allow only `dev`, with the non-secret `APPLE_NOTARY_KEY_ID` and `APPLE_NOTARY_ISSUER_ID` variables. No GitHub secrets or long-lived npm tokens.
 3. An npm owner must reserve `@anomaly/casket` and bind its trusted publisher to `anomalyco/casket`, file `release.yml`, environment `release`, publish permission. After `npm login`, run `bash .github/release/bootstrap-npm.sh` interactively. It publishes only a `0.0.0` placeholder tagged `placeholder` if absent, lists existing trust, and asks npm to add the binding. Verify the result and run `npm logout`.
 
-## Resume 0.1.0
+## Partial failures
 
-The direct, AUR and Homebrew publications of 0.1.0 succeeded. Once npm trust is bound, use the following **instead of a new stable release**. It checks the pinned manifest digest from run 49421058611, publishes the original npm package and tags the original commit. This requires the original Actions artifact to be retained.
-
-```sh
-gh workflow run release.yml --ref dev -f channel=stable -f resume_010=true -f dry_run=false
-```
+If npm succeeds and GitHub fails, never run another publish for the same version. Check the public manifest and npm integrity against the original verified `packages` artifact. GitHub Actions may refuse to create a tag for a historical workflow commit. A maintainer can create the missing GitHub release from those verified files, targeting the exact commit used to build the binaries.
 
 ## Toolchain
 

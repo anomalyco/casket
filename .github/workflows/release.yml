@@ -11,10 +11,6 @@ on:
         options: [dev, stable]
         required: true
         default: dev
-      resume_010:
-        description: Resume npm and GitHub only from the verified 0.1.0 stable archives
-        type: boolean
-        default: false
       bump:
         description: Stable version bump after the first release
         type: choice
@@ -38,7 +34,6 @@ env:
 
 jobs:
   linux:
-    if: ${{ !inputs.resume_010 }}
     runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 20
     outputs:
@@ -355,76 +350,3 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/contents/changelog/$VERSION.md?ref=$GITHUB_SHA" --jq .content | base64 -d > notes.md
           gh release create "v$VERSION" dist/*.tar.gz dist/*.tgz dist/SHA256SUMS -R "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --title "Casket $VERSION" --notes-file notes.md
-
-  # One-time recovery: no new build or replacement of published assets.
-  resume-npm:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev' && github.repository == 'anomalyco/casket' && inputs.channel == 'stable' && inputs.resume_010 && !inputs.dry_run
-    environment: release
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      actions: read
-      id-token: write
-    env:
-      VERSION: 0.1.0
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ github.sha }}
-          sparse-checkout: /.github/release/
-          sparse-checkout-cone-mode: false
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          github-token: ${{ github.token }}
-          run-id: 49421058611
-          name: packages
-          path: dist
-      - name: Verify package handoff
-        working-directory: dist
-        env:
-          DIGEST: 012a44906e270d35f11e4879c8436110c907083db42ef0a225bf5bbd8a543eea
-        run: |
-          [[ "$DIGEST" =~ ^[0-9a-f]{64}$ ]]
-          echo "$DIGEST  SHA256SUMS" | sha256sum -c -
-          sha256sum --strict -c SHA256SUMS
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
-        with:
-          node-version: 24.24.0
-          package-manager-cache: false
-      # npm rejects Sigstore provenance for private sources (E422). OIDC still authenticates the job.
-      - run: bash .github/release/npm.sh --provenance=${{ github.event.repository.visibility == 'public' }}
-      - run: bash .github/release/publish.sh npm 'npm install -g @anomaly/casket'
-
-  resume-github:
-    needs: resume-npm
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    environment: release
-    permissions:
-      contents: write
-      actions: read
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          github-token: ${{ github.token }}
-          run-id: 49421058611
-          name: packages
-          path: dist
-      - name: Verify package handoff
-        working-directory: dist
-        env:
-          DIGEST: 012a44906e270d35f11e4879c8436110c907083db42ef0a225bf5bbd8a543eea
-        run: |
-          [[ "$DIGEST" =~ ^[0-9a-f]{64}$ ]]
-          echo "$DIGEST  SHA256SUMS" | sha256sum -c -
-          sha256sum --strict -c SHA256SUMS
-      - env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: 0.1.0
-        run: |
-          [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          gh api "repos/$GITHUB_REPOSITORY/contents/changelog/$VERSION.md?ref=0eb7c6297c1d396d475bfcf4483b0d99e3294cda" --jq .content | base64 -d > notes.md
-          gh release create "v$VERSION" dist/*.tar.gz dist/*.tgz dist/SHA256SUMS -R "$GITHUB_REPOSITORY" \
-            --target "0eb7c6297c1d396d475bfcf4483b0d99e3294cda" --title "Casket $VERSION" --notes-file notes.md
