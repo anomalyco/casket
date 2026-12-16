@@ -1,0 +1,229 @@
+namespace casket;
+
+fn environment(entries: std.Vec<str>) -> std.ffi.MutPtr<u8> needs { Native, std.mem.Arena } fails { Problem, std.Malformed } {
+    // CREATE_UNICODE_ENVIRONMENT requires two final NULs, even if empty.
+    let block = win_alloc(65536)?
+    let offset: u64 = 0
+    try {
+        for item in std.sys.win_sort_env(entries) {
+            if offset >= 32767u64 { fail problem("Windows environment too large") }
+            let units = win_encode(item, block.raw() + 2u64 * offset, (32767u64 - offset).to_i32())?
+            offset += units.to_u64()
+            if offset > 32767u64 { fail problem("Windows environment too large") }
+        }
+    } catch {
+        std.Malformed { at } => { win_free(block.raw()); fail std.Malformed { at } },
+        Problem { message } => { win_free(block.raw()); fail problem(message) },
+    }
+    block
+}
+
+fn inherited_stream(which: i32, null_input: bool) -> u64 needs { Native, std.mem.Arena } fails { Problem, std.Malformed } {
+    if std.os.target_os() != 2u8 { fail problem("Windows unavailable") }
+    let source = if null_input { 0u64 } else { match Native.std_handle(which) { .Some(ptr) => ptr.raw(), .None => 0u64 } }
+    let use_null = source == 0 || source == std.u64.MAX
+    if use_null {
+        let nul = win_wide("NUL")?
+        defer { win_free(nul) }
+        let access: u32 = if which == -10 { 0x80000000u32 } else { 0x40000000u32 }
+        let opts: FileOptions = FileOptions {}
+        source = Native.file(nul, access, 3, 3, mut opts)
+        if source == std.u64.MAX { fail win_error("opening NUL") }
+    }
+    defer { if use_null { win_close(source) } }
+    let result: u64 = 0
+    if Native.duplicate(std.u64.MAX, source, std.u64.MAX, mut result, 0, 1, 2) == 0 {
+        fail win_error("duplicating standard stream")
+    }
+    result
+}
+
+// UpdateProcThreadAttribute borrows its values until DeleteProcThreadAttributeList.
+// Keep them in a dedicated allocations independent of Blood's temporary ABI copies.
+fn attribute(list: std.ffi.MutPtr<u8>, key: u64, storage: std.ffi.MutPtr<u8>, block: WinBlock, size: u64)
+    needs { Native } fails { Problem } {
+    if std.os.target_os() != 2u8 { fail problem("Windows unavailable") }
+    let data = block
+    let _ = Native.copy_words(storage, mut data, size)
+    if Native.update_list(list, 0, key, storage, size, .None, .None) == 0 {
+        fail win_error("unsupported Windows process attribute $key")
+    }
+}
+
+fn start(plan: Plan, sid: u64, job: u64) -> ChildInfo
+    needs { Native, std.mem.Arena } fails { Problem, std.Malformed } {
+    if std.os.target_os() != 2u8 { fail problem("Windows unavailable") }
+    let args: std.Vec<str> = []
+    for i: u64 in 1..plan.argv.len() { args.push(plan.argv[i].clone()) }
+    let line = std.sys.win_build_command_line(plan.argv[0], args)
+    let cmd = win_buffer(line)?
+    defer { win_free(cmd.raw()) }
+    let exe = win_buffer(plan.argv[0])?
+    defer { win_free(exe.raw()) }
+    let dir = win_buffer(plan.cwd)?
+    defer { win_free(dir.raw()) }
+    let env = environment(plan.env)?
+    defer { win_free(env.raw()) }
+    let input = inherited_stream(-10, sid != 0)?
+    defer { win_close(input) }
+    let output = inherited_stream(-11, false)?
+    defer { win_close(output) }
+    let error = inherited_stream(-12, false)?
+    defer { win_close(error) }
+
+    let count: u32 = if sid == 0 { 1 } else { 4 }
+    let size: u64 = 0
+    let _ = Native.init_list(.None, count, 0, mut size)
+    if size == 0 { fail win_error("sizing process attributes") }
+    let list = win_alloc(size)?
+    defer { win_free(list.raw()) }
+    // Windows DeriveCapabilitySidsFromName("registryRead"). Needed for the
+    // loader, Winsock startup and spawning build tools under LPAC.
+    let registry: u64 = 0
+    if sid != 0 && Native.decode_sid(c"S-1-15-3-1024-1065365936-1281604716-3511738428-1654721687-432734479-3232135806-4053264122-3456934681", mut registry) == 0 { fail win_error("registryRead") }
+    defer { win_free(registry) }
+    let security = win_alloc(24)?
+    defer { win_free(security.raw()) }
+    let policy = win_alloc(24)?
+    defer { win_free(policy.raw()) }
+    let job_list = win_alloc(24)?
+    defer { win_free(job_list.raw()) }
+    let handles = win_alloc(24)?
+    defer { win_free(handles.raw()) }
+    let cap = win_alloc(24)?
+    defer { win_free(cap.raw()) }
+    if Native.init_list(.Some(list), count, 0, mut size) == 0 { fail win_error("process attributes") }
+    defer { Native.delete_list(list) }
+
+    // SECURITY_CAPABILITIES: only registryRead, never internetClient or LAN.
+    // LPAC opts out of ambient ALL APPLICATION PACKAGES access. Attach the
+    // kill-on-close job at creation, avoiding an unowned suspended child.
+    if sid != 0 {
+        let grant = WinBlock { a: registry, b: 4 }
+        let _ = Native.copy_words(cap, mut grant, 16)
+        attribute(list, 0x20009, security, WinBlock { a: sid, b: cap.raw(), c: 1 }, 24)?
+        attribute(list, 0x2000f, policy, WinBlock { a: 1 }, 4)?
+        attribute(list, 0x2000d, job_list, WinBlock { a: job }, 8)?
+    }
+    attribute(list, 0x20002, handles, WinBlock { a: input, b: output, c: error }, 24)?
+    let startup: Startup = Startup {
+        size: 112, reserved: [0; 14], flags: 256, padding: [0; 2],
+        input, output, error, attributes: list.raw(),
+    }
+    let child = ChildInfo { process: 0, thread: 0, pid: 0, tid: 0 }
+    // EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED
+    // and a separate console process group for the helper.
+    let flags: u32 = if sid == 0 { 0x80400 } else { 0x80604 }
+    if Native.spawn(exe, cmd, .None, .None, 1, flags, env, dir, mut startup, mut child) == 0 {
+        fail win_error("AppContainer exec failed: ${plan.argv[0]}")
+    }
+    child
+}
+
+fn drained(job: u64) -> bool needs { Native } {
+    if std.os.target_os() != 2u8 { return false }
+    for _ in 0..500u64 {
+        let info = JobAccounting { time: [0; 4], faults: 0, total: 0, active: 0, terminated: 0 }
+        if Native.job_info(job, 1, mut info, 48, 0) == 0 { return false }
+        if info.active == 0 { return true }
+        Native.delay(10)
+    }
+    false
+}
+
+fn cancelled(cancel: Cancel, watcher: std.sys.SignalWatcher) -> bool
+    needs { Native, std.sys.Signals } fails { std.sys.IoError, Problem } {
+    if std.os.target_os() != 2u8 { return false }
+    match cancel {
+        Cancel.Never => false,
+        Cancel.PendingSignals => std.sys.Signals.try_recv(watcher)? is std.Option.Some { .. },
+        Cancel.Readable { fd } => {
+            let desc = std.os.from_raw(fd)
+            defer { let _ = std.os.into_raw(move desc); () }
+            let handle = std.os.with_win32_handle(desc.borrow(), |h: u64| -> u64 { h }) ?? fail problem("invalid cancellation descriptor")
+            let bytes: u32 = 0
+            if Native.peek(handle, 0, 0, 0, mut bytes, 0) == 0 {
+                let e = Native.last_error()
+                if e == 109 || e == 233 { return true }
+                fail problem("expected a cancellation pipe (Win32 $e)")
+            }
+            bytes != 0
+        },
+    }
+}
+
+pub fn windows_launch(plan: Plan, sid: u64, cancel: Cancel, watcher: std.sys.SignalWatcher) -> Outcome
+    needs { Native, std.mem.Arena, std.sys.Signals } fails { Problem, std.Malformed, std.sys.IoError } {
+    if std.os.target_os() != 2u8 { fail problem("Windows unavailable") }
+    if cancelled(cancel, watcher)? { return Outcome.Cancelled }
+    let job = Native.job(.None, .None)
+    if job == 0 { fail win_error("CreateJobObjectW") }
+    defer { win_close(job) }
+    let limits = JobLimits { time: [0; 2], flags: 0x2000, rest: [0; 31] }
+    if Native.limits(job, 9, mut limits, 144) == 0 { fail win_error("kill-on-close policy") }
+    let child = start(plan, sid, job)?
+    defer { win_close(child.process); win_close(child.thread) }
+    let failed = false
+    let suspended = true
+    let interrupted = false
+    loop {
+        interrupted = try { cancelled(cancel, watcher)? } catch {
+            Problem { .. } => { failed = true; false },
+            std.sys.IoError { .. } => { failed = true; false },
+        }
+        if interrupted || failed { break }
+        if suspended {
+            if Native.resume(child.thread) == 0xffffffffu32 { failed = true; break }
+            suspended = false
+        }
+        let wait = Native.wait_handle(child.process, 20u32)
+        if wait == 0 { break }
+        if wait != 258 { failed = true; break }
+        continue
+    }
+    // Successful leaders can leave writers alive too. Do not inspect any
+    // output until all processes in the job have actually exited.
+    if Native.stop_job(job, 1) == 0 || !drained(job) {
+        return Outcome.Unsettled { workspace: plan.base.clone() }
+    }
+    if failed { fail problem("Windows process supervision failed") }
+    if interrupted { return Outcome.Cancelled }
+    let result: u32 = 0
+    if Native.exit_code(child.process, mut result) == 0 { fail win_error("GetExitCodeProcess") }
+    if result == 0xe0010001u32 { fail problem("Windows exec or wait failed") }
+    match std.sys.win_exit_code_to_exit(result) {
+        std.sys.Exit.Code { code } => Outcome.Exited { code },
+        std.sys.Exit.Signal { number } => Outcome.Signaled { signal: number },
+        std.sys.Exit.Unknown => fail problem("Windows exit status $result"),
+    }
+}
+
+// The helper is already inside the LPAC and Job. Never accept a launch
+// request in an ordinary host process. The job owner handles cancellation.
+pub fn win_helper(dir: str) -> u8 needs { Native, std.sys.Fs, std.sys.Stdio, std.mem.Arena }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if std.os.target_os() != 2u8 { return 125u8 }
+    let token: TokenUser = TokenUser { words: [0; 16] }
+    let size: u32 = 0
+    let in_job: i32 = 0
+    if Native.token_user(0xfffffffffffffffc, 29, mut token, 4, mut size) == 0 || token.words[0] == 0 ||
+       Native.in_job(std.u64.MAX, 0, mut in_job) == 0 || in_job == 0 { return 125u8 }
+    let path = "${dir}/request"
+    if std.sys.Fs.stat(path)?.len > 8388608u64 { return 125u8 }
+    let plan = std.json.decode<Plan>(std.sys.Fs.read_text(path)?)?
+    let child = try { start(plan, 0, 0)? } catch {
+        std.Malformed { at } => fail std.Malformed { at },
+        Problem { message } => {
+            std.sys.Stdio.eprintln("casket: $message")
+            Native.win_exit(0xe0010001)
+            return 125u8
+        },
+    }
+    if Native.wait_handle(child.process, 0xffffffff) != 0 { Native.win_exit(0xe0010001) }
+    let status: u32 = 0
+    if Native.exit_code(child.process, mut status) == 0 { Native.win_exit(0xe0010001) }
+    win_close(child.thread)
+    win_close(child.process)
+    Native.win_exit(status)
+    125u8
+}

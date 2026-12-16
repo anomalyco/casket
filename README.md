@@ -1,8 +1,10 @@
 # Casket
 
-Run one cooperative build in a fresh native workspace. Casket is a Blood library and one executable for Linux and macOS. No daemon, image, Docker or Bubblewrap. This is a prototype for isolating build dependencies, not a security boundary for hostile programs.
+Run one cooperative build in a fresh native workspace. Casket is a Blood library and one executable for Linux, macOS and Windows x64. No daemon, image, Docker or Bubblewrap. This is a prototype for isolating build dependencies, not a security boundary for hostile programs.
 
 ## Build
+
+For native Windows builds, requirements and tests see [Windows](WINDOWS.md). The instructions below build on a POSIX host.
 
 Use Blood with a compatible standard store. On the development machine:
 
@@ -52,16 +54,17 @@ Example `action.json` (static Linux generator; substitute your own absolute path
 ```
 
 - `read`: an existing immutable directory or file. The caller must keep it stable and available through completion. A live checkout is not a snapshot.
-- `copy`: a private writable directory copied from a named `read` tree. Files and directories become owner-writable, executable intent is preserved, modification times are set to the Unix epoch and symlinks retain their text. Contents are copied, not hardlinked.
+- `copy`: a private writable directory copied from a named `read` tree. Files and directories become owner-writable, executable intent is preserved, modification times are set to the Unix epoch and on POSIX symlinks retain their text. Windows rejects reparse points. Contents are copied, not hardlinked.
 - `empty`: disposable writable directory.
 - `output`: writable directory retained as `result/<name>` only on success. Output environment variables are explicit.
 - `text` is a literal. With a `root`, append its resolved location and optionally `/suffix` to `text`, all in a single argument. No shell, PATH search or interpolation. `argv[0]` and `cwd` must be rooted, with no prefix. Provide a pinned shell and utilities like any other inputs.
 - On Linux, roots appear at `/casket/<name>` or the optional absolute `at` path. Declare ELF interpreters, shared libraries, headers, interpreters in shebangs and supporting tools. On Darwin read roots keep their canonical host paths; writable roots use unique private paths. Requests for exact writable paths on Darwin are rejected. Avoid embedding transient paths in results.
+- Windows uses a per-run AppContainer, private staged copies, and a kill-on-close Job Object. Use absolute drive paths and omit `at`. See [native paths and compatibility](WINDOWS.md#same-action-native-paths).
 - Only `network: "off"` is supported. There is no fallback to a host process when setup fails.
 
 ## Library
 
-The [CLI](cli/main.blood) is a separate Blood package exercising the public API. Give the direct dependency `allow_ffi: true` and opt the executable into FFI. Pass the absolute path of the built Casket executable to `casket.run(executable, action, destination, cancel)`; the library uses that executable as its single-use helper. No special entry-point dispatch is needed in your application. Use `Cancel.Never` or `Cancel.Readable { fd }` (readability or closure requests cancellation). `Cancel.PendingSignals` is for a CLI that has already blocked HUP, INT and TERM. The caller owns the signal policy.
+The [CLI](cli/main.blood) is a separate Blood package exercising the public API. Give the direct dependency `allow_ffi: true` and opt the executable into FFI. Pass the absolute path of the built Casket executable to `casket.run(executable, action, destination, cancel)`; the library uses that executable as its single-use helper. No special entry-point dispatch is needed in your application. Use `Cancel.Never` or `Cancel.Readable { fd }` (readability or closure requests cancellation). On POSIX `Cancel.PendingSignals` is for a CLI that has already blocked HUP, INT and TERM. Windows uses its native console watcher. The caller owns the signal policy.
 
 In an application entry point, provide `casket.Native`, `casket.CopySys`, `std.sys.ProcSys`, `std.sys.SystemFs`, `std.sys.SystemStdio` and `std.mem.Arena`. The application can construct the same action directly instead of parsing a file:
 

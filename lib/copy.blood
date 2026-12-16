@@ -28,6 +28,7 @@ priv const COPY_EXEC_BITS: u16 = 73u16;
 /// Sets permission bits on a freshly created regular file or directory in the
 /// private destination tree. Never called on a symlink.
 priv fn copy_set_mode(path: str, mode: u32) needs { CopySys, std.mem.Arena } fails { std.sys.IoError, std.Malformed } {
+    if std.os.target_os() == 2u8 { fail std.sys.io(std.sys.IoKind.Invalid, path) }
     let cpath: std.ffi.CStr = std.ffi.CStr.from_str(path)?
     try {
         let _ = CopySys.chmod(cpath, mode)?;
@@ -39,6 +40,7 @@ priv fn copy_set_mode(path: str, mode: u32) needs { CopySys, std.mem.Arena } fai
 /// Stamps a created entry with the fixed epoch (1970-01-01T00:00:00Z).
 /// Symlinks are stamped with `AT_SYMLINK_NOFOLLOW` so their target is never touched.
 priv fn copy_stamp(path: str, is_link: bool) needs { CopySys, std.mem.Arena } fails { std.sys.IoError, std.Malformed } {
+    if std.os.target_os() == 2u8 { fail std.sys.io(std.sys.IoKind.Invalid, path) }
     let cpath: std.ffi.CStr = std.ffi.CStr.from_str(path)?
     let times: CopyTimes = CopyTimes {
         atime_sec: 0i64,
@@ -56,6 +58,7 @@ priv fn copy_stamp(path: str, is_link: bool) needs { CopySys, std.mem.Arena } fa
 
 /// Recreates a symbolic link with the exact target text read from the source.
 priv fn copy_link_text(target: str, path: str) needs { CopySys, std.mem.Arena } fails { std.sys.IoError, std.Malformed } {
+    if std.os.target_os() == 2u8 { fail std.sys.io(std.sys.IoKind.Invalid, path) }
     let ctarget: std.ffi.CStr = std.ffi.CStr.from_str(target)?
     let clink: std.ffi.CStr = std.ffi.CStr.from_str(path)?
     try {

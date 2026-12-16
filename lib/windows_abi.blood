@@ -1,0 +1,102 @@
+namespace casket;
+
+// The stable x64 Windows SDK layouts. Use whole buffers for the unused
+// portions of JOBOBJECT_EXTENDED_LIMIT_INFORMATION and STARTUPINFOEXW.
+@derive(Copy)
+@repr(C)
+pub struct JobLimits { time: [u64; 2], flags: u32, rest: [u32; 31] }
+
+@derive(Copy)
+@repr(C)
+pub struct JobAccounting { time: [u64; 4], faults: u32, total: u32, active: u32, terminated: u32 }
+
+@derive(Copy)
+@repr(C)
+pub struct Startup {
+    size: u32, reserved: [u32; 14], flags: u32, padding: [u64; 2],
+    input: u64, output: u64, error: u64, attributes: u64,
+}
+
+@derive(Copy)
+@repr(C)
+pub struct ChildInfo { process: u64, thread: u64, pid: u32, tid: u32 }
+
+@derive(Copy)
+@repr(C)
+pub struct WinBlock { a: u64, b: u64 = 0, c: u64 = 0 }
+
+@derive(Copy)
+@repr(C)
+pub struct SidText { data: [u8; 256] }
+
+pub fn win_error(stage: str) -> Problem needs { Native } {
+    if std.os.target_os() != 2u8 { return problem("Windows unavailable") }
+    let code = Native.last_error()
+    problem("$stage (Win32 $code)")
+}
+
+pub fn win_alloc(bytes: u64) -> std.ffi.MutPtr<u8> needs { Native } fails { Problem } {
+    if std.os.target_os() != 2u8 { fail problem("Windows unavailable") }
+    Native.alloc(64u32, bytes) ?? fail win_error("LocalAlloc")
+}
+
+pub fn win_free(ptr: u64) needs { Native } {
+    if std.os.target_os() == 2u8 && ptr != 0 { let _ = Native.free(ptr) }
+}
+
+pub fn win_close(h: u64) needs { Native } {
+    if std.os.target_os() == 2u8 { let _ = Native.handle_close(h) }
+}
+
+pub fn win_encode(s: str, dst: u64, cap: i32) -> i32 needs { Native, std.mem.Arena } fails { std.Malformed, Problem } {
+    if std.os.target_os() != 2u8 { fail problem("Windows unavailable") }
+    let n = Native.wide(65001, 8, cstr(s)?, -1, dst, cap)
+    if n == 0 { fail win_error("UTF-16 conversion") }
+    n
+}
+
+pub fn win_buffer(s: str) -> std.ffi.MutPtr<u8> needs { Native, std.mem.Arena } fails { std.Malformed, Problem } {
+    let count = win_encode(s, 0, 0)?
+    let ptr = win_alloc(count.to_u64() * 2u64)?
+    try {
+        let _ = win_encode(s, ptr.raw(), count)?
+    } catch {
+        std.Malformed { at } => { win_free(ptr.raw()); fail std.Malformed { at } },
+        Problem { message } => { win_free(ptr.raw()); fail problem(message) },
+    }
+    ptr
+}
+
+pub fn win_wide(s: str) -> u64 needs { Native, std.mem.Arena } fails { Problem, std.Malformed } {
+    win_buffer(s)?.raw()
+}
+
+// Only validated absolute filesystem paths use the extended prefix. It must
+// never appear in a rendered argument or in the child's working directory.
+pub fn win_disk_wide(path: str) -> u64 needs { Native, std.mem.Arena } fails { std.Malformed, Problem } {
+    let p = win_native(path)
+    if p.len >= 248u64 { return win_wide("\\\\?\\$p")? }
+    win_wide(p)?
+}
+
+pub fn win_native(s: str) -> str { std.text.join(std.text.split(s, "/"), "\\") }
+pub fn win_slash(s: str) -> str { std.text.join(std.text.split(s, "\\"), "/") }
+
+@derive(Copy)
+@repr(C)
+pub struct TokenUser { words: [u64; 16] }
+
+@derive(Copy)
+@repr(C)
+pub struct FileOptions {
+    size: u32 = 32, attrs: u32 = 0, flags: u32 = 0, qos: u32 = 0,
+    security: u64 = 0, template: u64 = 0,
+}
+
+@derive(Copy)
+@repr(C)
+pub struct ShortPath { units: [u16; 64] }
+
+@derive(Copy)
+@repr(C)
+pub struct SecurityAttributes { size: u32, pad: u32, descriptor: u64, inherit: i32, tail: u32 }

@@ -8,6 +8,7 @@ pub enum Cancel {
 }
 
 pub fn requested(cancel: Cancel) -> bool needs { Native, std.sys.ProcSys } {
+    if std.os.target_os() == 2u8 { return false }
     match cancel {
         Cancel.Never => false,
         Cancel.Readable { fd } => ready(fd, 0),
@@ -59,6 +60,7 @@ fn stage_error(code: i32) -> Problem {
 }
 
 fn actions(mut files: std.sys.SpawnActions, mut attrs: std.sys.SpawnAttrs, fd: i32) -> bool needs { Native, std.sys.ProcSys } {
+    if std.os.target_os() == 2u8 { return false }
     if std.sys.ProcSys.actions_open(mut files, 0, "/dev/null", 0, 0u16) != 0 ||
        std.sys.ProcSys.actions_dup(mut files, fd, 3) != 0 { return false }
     let flags: i16 = 10i16
@@ -75,6 +77,7 @@ fn actions(mut files: std.sys.SpawnActions, mut attrs: std.sys.SpawnAttrs, fd: i
 }
 
 fn spawn(exe: str, base: str, fd: i32) -> i32 needs { Native, std.sys.ProcSys } {
+    if std.os.target_os() == 2u8 { return -1 }
     let files: std.sys.SpawnActions = std.sys.SpawnActions { words: [0; 12] }
     let attrs: std.sys.SpawnAttrs = std.sys.SpawnAttrs { words: [0; 48] }
     if std.sys.ProcSys.actions_init(mut files) != 0 { return -1 }
@@ -100,6 +103,7 @@ fn spawn(exe: str, base: str, fd: i32) -> i32 needs { Native, std.sys.ProcSys } 
 // The parent keeps the only other end of fd 3. Losing it cancels this
 // attempt even when the embedding caller is killed rather than unwound.
 pub fn launch(exe: str, base: str, cancel: Cancel) -> Outcome needs { Native, std.sys.ProcSys } fails { Problem } {
+    if std.os.target_os() == 2u8 { fail problem("POSIX launcher unavailable") }
     if requested(cancel) { return Outcome.Cancelled }
     let pair: Pair = Pair { first: -1, second: -1 }
     let kind: i32 = if std.os.linux() { 524289 } else { 1 }

@@ -1,6 +1,7 @@
 namespace casket;
 
 fn handoff(base: str, dest: str) needs { Native, std.mem.Arena } fails { Problem, std.Malformed } {
+    if std.os.target_os() == 2u8 { fail problem("unexpected POSIX handoff") }
     let src: std.ffi.CStr = cstr("${base}/outputs")?
     let dst: std.ffi.CStr = cstr(dest)?
     let rc: i32 = if std.os.linux() {
@@ -25,6 +26,7 @@ fn attempt(executable: str, action: Action, plan: Plan, dest: str, cancel: Cance
 // dest is a previously absent absolute path. The complete named output set
 // moves there in a single no-replace rename. Cancellation is cooperative during staging.
 pub fn run(executable: str, action: Action, dest: str, cancel: Cancel) -> Outcome needs { std.sys.Stdio, Native, CopySys, std.sys.Fs, std.sys.ProcSys, std.mem.Arena } fails { Problem, std.sys.IoError, std.Malformed } {
+    if std.os.target_os() == 2u8 { return windows_run(executable, action, dest, cancel)? }
     if !executable.starts_with("/") || std.text.find_byte_in(executable, 0, executable.len, 0u8) < executable.len {
         fail problem("expected absolute path to the casket executable")
     }

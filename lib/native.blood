@@ -50,9 +50,54 @@ pub extern service Native {
     @target(os = "linux") fn prctl(key: i32, ...arg: u64, b: u64, c: u64, d: u64) -> i32 = "prctl";
     @target(os = "linux") fn rename_new(d1: i32, from: std.ffi.CStr, d2: i32, to: std.ffi.CStr, flags: u32) -> i32 = "renameat2";
     @target(os = "macos") fn rename_excl(from: std.ffi.CStr, to: std.ffi.CStr, flags: u32) -> i32 = "renamex_np";
+    @target(os = "windows") fn last_error() -> u32 = "GetLastError";
+    @target(os = "windows") fn alloc(flags: u32, bytes: u64) -> std.Option<std.ffi.MutPtr<u8>> = "LocalAlloc";
+    @target(os = "windows") fn free(ptr: u64) -> u64 = "LocalFree";
+    @target(os = "windows") fn wide(cp: u32, flags: u32, src: std.ffi.CStr, len: i32, dst: u64, count: i32) -> i32 = "MultiByteToWideChar";
+    @target(os = "windows") fn compare(a: u64, na: i32, b: u64, nb: i32, ignore: i32) -> i32 = "CompareStringOrdinal";
+    @target(os = "windows") fn attrs(path: u64) -> u32 = "GetFileAttributesW";
+    @target(os = "windows") fn move_dir(source: u64, dest: u64) -> i32 = "MoveFileW";
+    @target(os = "windows") fn vol(root: u64, name: u64, cap: u32, serial: u64, limit: u64, mut flags: u32, fs: u64, n: u32) -> i32 = "GetVolumeInformationW";
+    @target(os = "windows") fn drive(root: u64) -> u32 = "GetDriveTypeW";
+    @target(os = "windows") fn rng(handle: u64, mut value: u64, count: u32, flags: u32) -> i32 = "BCryptGenRandom";
+    @target(os = "windows") fn profile(name: u64, display: u64, description: u64, capabilities: u64, count: u32, mut sid: u64) -> i32 = "CreateAppContainerProfile";
+    @target(os = "windows") fn delete_profile(name: u64) -> i32 = "DeleteAppContainerProfile";
+    @target(os = "windows") fn free_sid(sid: u64) -> u64 = "FreeSid";
+    @target(os = "windows") fn sid_text(sid: u64, mut text: u64) -> i32 = "ConvertSidToStringSidA";
+    @target(os = "windows") fn sid_copy(mut dst: SidText, source: u64, cap: i32) -> std.ffi.CStr = "lstrcpynA";
+    @target(os = "windows") fn security(sddl: std.ffi.CStr, revision: u32, mut sd: u64, size: u64) -> i32 = "ConvertStringSecurityDescriptorToSecurityDescriptorA";
+    @target(os = "windows") fn set_security(path: u64, flags: u32, sd: u64) -> i32 = "SetFileSecurityW";
+    @target(os = "windows") fn file(path: u64, access: u32, share: u32, creation: u32, mut options: FileOptions) -> u64 = "CreateFile2";
+    @target(os = "windows") fn set_time(handle: u64, created: u64, accessed: u64, mut written: u64) -> i32 = "SetFileTime";
+    @target(os = "windows") fn handle_close(h: u64) -> i32 = "CloseHandle";
+    @target(os = "windows") fn std_handle(which: i32) -> std.Option<std.ffi.Ptr<u8>> = "GetStdHandle";
+    @target(os = "windows") fn duplicate(src_proc: u64, src: u64, dest_proc: u64, mut dest: u64, access: u32, inherit: i32, flags: u32) -> i32 = "DuplicateHandle";
+    @target(os = "windows") fn job(name_attrs: std.Option<std.ffi.MutPtr<u8>>, name: std.Option<std.ffi.MutPtr<u8>>) -> u64 = "CreateJobObjectW";
+    @target(os = "windows") fn limits(job: u64, kind: u32, mut info: JobLimits, size: u32) -> i32 = "SetInformationJobObject";
+    @target(os = "windows") fn stop_job(job: u64, code: u32) -> i32 = "TerminateJobObject";
+    @target(os = "windows") fn job_info(job: u64, kind: u32, mut info: JobAccounting, size: u32, length: u64) -> i32 = "QueryInformationJobObject";
+    @target(os = "windows") fn init_list(list: std.Option<std.ffi.MutPtr<u8>>, count: u32, flags: u32, mut size: u64) -> i32 = "InitializeProcThreadAttributeList";
+    @target(os = "windows") fn update_list(list: std.ffi.MutPtr<u8>, flags: u32, key: u64, data: std.ffi.MutPtr<u8>, size: u64, old: std.Option<std.ffi.MutPtr<u8>>, len: std.Option<std.ffi.MutPtr<u8>>) -> i32 = "UpdateProcThreadAttribute";
+    @target(os = "windows") fn delete_list(list: std.ffi.MutPtr<u8>) = "DeleteProcThreadAttributeList";
+    @target(os = "windows") fn copy_words(dst: std.ffi.MutPtr<u8>, mut src: WinBlock, n: u64) -> std.ffi.MutPtr<u8> = "memcpy";
+    @target(os = "windows") fn spawn(exe: std.ffi.MutPtr<u8>, cmd: std.ffi.MutPtr<u8>, pa: std.Option<std.ffi.MutPtr<u8>>, ta: std.Option<std.ffi.MutPtr<u8>>, inherit: i32, flags: u32, env: std.ffi.MutPtr<u8>, dir: std.ffi.MutPtr<u8>, mut startup: Startup, mut result: ChildInfo) -> i32 = "CreateProcessW";
+    @target(os = "windows") fn resume(thread: u64) -> u32 = "ResumeThread";
+    @target(os = "windows") fn wait_handle(h: u64, ms: u32) -> u32 = "WaitForSingleObject";
+    @target(os = "windows") fn exit_code(h: u64, mut code: u32) -> i32 = "GetExitCodeProcess";
+    @target(os = "windows") fn delay(ms: u32) = "Sleep";
+    @target(os = "windows") fn peek(h: u64, buf: u64, size: u32, read: u64, mut available: u32, left: u64) -> i32 = "PeekNamedPipe";
+    @target(os = "windows") fn token_user(token: u64, info: u32, mut user: TokenUser, size: u32, mut needed: u32) -> i32 = "GetTokenInformation";
+    @target(os = "windows") fn decode_sid(name: std.ffi.CStr, mut sid: u64) -> i32 = "ConvertStringSidToSidA";
+    @target(os = "windows") fn win_exit(code: u32) = "ExitProcess";
+    @target(os = "windows") fn in_job(process: u64, job: u64, mut answer: i32) -> i32 = "IsProcessInJob";
+    @target(os = "windows") fn private_dir(mut path: ShortPath, mut attrs: SecurityAttributes) -> i32 = "CreateDirectoryW";
+    @target(os = "windows") fn crt_close(fd: i32) -> i32 = "_close";
 }
 
-pub fn close_fd(fd: i32) needs { Native } { let _ = Native.close(fd) }
+pub fn close_fd(fd: i32) needs { Native } {
+    if std.os.target_os() == 2u8 { let _ = Native.crt_close(fd) }
+    else { let _ = Native.close(fd) }
+}
 
 pub fn cstr(s: str) -> std.ffi.CStr needs { std.mem.Arena } fails { std.Malformed } {
     std.ffi.CStr.from_str(s)?

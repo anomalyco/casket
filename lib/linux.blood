@@ -12,7 +12,7 @@ fn proc_write(path: std.ffi.CStr, text: str) -> bool needs { Native } {
 // CLONE_NEWUSER | NEWNS | NEWPID | NEWIPC | NEWUTS | NEWNET.
 // The next fork creates the namespace init; the launcher stays outside it.
 pub fn linux_unshare() -> u8 needs { Native } {
-    if std.os.target_os() == 1u8 { return 31u8 }
+    if std.os.target_os() != 0u8 { return 31u8 }
     let uid: u32 = Native.uid()
     let gid: u32 = Native.gid()
     if Native.unshare(0x7c020000) != 0 { return 31u8 }
@@ -25,7 +25,7 @@ pub fn linux_unshare() -> u8 needs { Native } {
 }
 
 fn bind(src: str, dst: str, writable: bool) -> bool needs { Native, std.mem.Arena } fails { std.Malformed } {
-    if std.os.target_os() == 1u8 { return false }
+    if std.os.target_os() != 0u8 { return false }
     let from: std.ffi.CStr = cstr(src)?
     let to: std.ffi.CStr = cstr(dst)?
     if Native.mount(from, to, c"none", 4096u64, c"") != 0 { return false }
@@ -41,7 +41,7 @@ fn mount_file(path: str) needs { Native, std.mem.Arena } fails { std.Malformed, 
 }
 
 pub fn linux_root(plan: Plan) -> u8 needs { Native, std.sys.Fs, std.mem.Arena } fails { std.Malformed, std.sys.IoError, Problem } {
-    if std.os.target_os() == 1u8 { return 35u8 }
+    if std.os.target_os() != 0u8 { return 35u8 }
     let root: str = "${plan.base}/root"
     let top: std.ffi.CStr = cstr(root)?
     if Native.mount(c"tmpfs", top, c"tmpfs", 6u64, c"mode=0755") != 0 { return 35u8 }

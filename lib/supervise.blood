@@ -3,12 +3,14 @@ namespace casket;
 // One local control socket, passed only to the fresh helper. A short frame or
 // EOF is never interpreted as a successful launch.
 pub fn send_word(fd: i32, value: i32) -> bool needs { Native } {
+    if std.os.target_os() == 2u8 { return false }
     let msg: Word = Word { value }
     let quiet: i32 = if std.os.target_os() == 0u8 { 16384 } else { 524288 }
     Native.send(fd, mut msg, 4u64, quiet) == 4
 }
 
 pub fn receive(fd: i32, fallback: i32) -> i32 needs { Native } {
+    if std.os.target_os() == 2u8 { return fallback }
     let msg: Word = Word { value: 0 }
     loop {
         let n: i64 = try { Native.read_word(fd, mut msg, 4u64)? }
@@ -19,6 +21,7 @@ pub fn receive(fd: i32, fallback: i32) -> i32 needs { Native } {
 }
 
 pub fn ready(fd: i32, ms: i32) -> bool needs { Native } {
+    if std.os.target_os() == 2u8 { return false }
     let event: PollFd = PollFd { fd, events: 1i16, ready: 0i16 }
     let n: i32 = try { Native.poll(mut event, std.ffi.CNfds.from_u64(1), ms)? }
         catch { std.os.Errno { code } => if code == 4 { 0 } else { -1 } }
@@ -26,6 +29,7 @@ pub fn ready(fd: i32, ms: i32) -> bool needs { Native } {
 }
 
 pub fn reap(pid: i32) -> i32 needs { Native } {
+    if std.os.target_os() == 2u8 { return -1 }
     let status: Word = Word { value: 0 }
     loop {
         let got: i32 = try { Native.wait(pid, mut status, 0)? }
@@ -36,6 +40,7 @@ pub fn reap(pid: i32) -> i32 needs { Native } {
 }
 
 fn target(plan: Plan) -> i32 needs { Native, DarwinSys, std.mem.Arena } fails { std.Malformed } {
+    if std.os.target_os() == 2u8 { return 43 }
     if Native.group(0, 0) != 0 { return 41 }
     let _ = Native.mask(18u32)
     if Native.enter(cstr(plan.cwd)?) != 0 { return 42 }
@@ -53,6 +58,7 @@ fn target(plan: Plan) -> i32 needs { Native, DarwinSys, std.mem.Arena } fails { 
 // Observe exit without releasing the group leader's PID. Only signal a group
 // while its identity is pinned. A non-empty group after cleanup is not success.
 fn monitor(pid: i32) -> i32 needs { Native } {
+    if std.os.target_os() == 2u8 { return -71 }
     // WEXITED | WNOHANG | WNOWAIT. The first siginfo word contains si_signo.
     let flags: i32 = if std.os.target_os() == 0u8 { 0x01000005 } else { 0x25 }
     let cancelled: bool = false
@@ -83,6 +89,7 @@ fn monitor(pid: i32) -> i32 needs { Native } {
 }
 
 fn supervise(plan: Plan) -> i32 needs { Native, DarwinSys, std.mem.Arena } {
+    if std.os.target_os() == 2u8 { return -71 }
     if ready(3, 0) { return -70 }
     let errors: Pair = Pair { first: -1, second: -1 }
     if Native.pipe(mut errors) != 0 { return -44 }
@@ -127,6 +134,7 @@ fn isolated(plan: Plan) -> u8 needs { Native, DarwinSys, std.mem.Arena, std.sys.
 }
 
 fn linux_dispatch(plan: Plan) -> u8 needs { Native, DarwinSys, std.mem.Arena, std.sys.Fs, std.sys.Stdio } {
+    if std.os.target_os() == 2u8 { return 31u8 }
     let code: u8 = linux_unshare()
     if code != 0 { return code }
     let init: i32 = Native.fork()
@@ -143,6 +151,7 @@ fn linux_dispatch(plan: Plan) -> u8 needs { Native, DarwinSys, std.mem.Arena, st
 }
 
 pub fn helper(base: str) -> u8 needs { Native, DarwinSys, std.mem.Arena, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+    if std.os.target_os() == 2u8 { return win_helper(base)? }
     if receive(3, -1) != 1 { return 70u8 }
     let path: str = "${base}/request"
     if std.sys.Fs.stat(path)?.len > 8388608u64 { return 47u8 }

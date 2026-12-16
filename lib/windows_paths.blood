@@ -1,0 +1,102 @@
+namespace casket;
+
+// Reject ambiguity before handing any input, output or path fragment to Win32.
+// Only local DOS drive paths. Device namespaces, streams and UNC are not roots.
+pub fn win_component(s: str) -> bool {
+    if s == "" || s.ends_with(".") || s.ends_with(" ") { return false }
+    for i: u64 in 0..s.len {
+        let b = s.byte(i)
+        if b < 32u8 || b == 34u8 || b == 42u8 || b == 47u8 || b == 58u8 ||
+           b == 60u8 || b == 62u8 || b == 63u8 || b == 92u8 || b == 124u8 { return false }
+    }
+    let stem = std.text.trim(std.text.split(s, ".")[0])
+    for reserved in ["aux", "nul", "prn", "con", "conin$", "conout$"] {
+        if std.text.eq_ignore_ascii_case(stem, reserved) { return false }
+    }
+    if stem.len < 4 || stem.byte(0) >= 128 || stem.byte(1) >= 128 || stem.byte(2) >= 128 { return true }
+    let prefix = stem[0u64..3u64].clone()
+    if std.text.eq_ignore_ascii_case(prefix, "com") || std.text.eq_ignore_ascii_case(prefix, "lpt") {
+        let tail = stem[3u64..stem.len].clone()
+        if tail == "¹" || tail == "²" || tail == "³" ||
+            (tail.len == 1 && std.text.is_ascii_digit(tail.byte(0))) { return false }
+    }
+    true
+}
+
+pub fn win_relative(path: str) -> bool {
+    for part in std.text.split(win_slash(path), "/") {
+        if !win_component(part) { return false }
+    }
+    true
+}
+
+pub fn win_absolute(path: str) -> bool {
+    let p = win_slash(path)
+    if p.len < 4 || !std.text.is_ascii_alpha(p.byte(0)) ||
+        p.byte(1) != 58u8 || p.byte(2) != 47u8 { return false }
+    win_relative(p[3u64..p.len].clone())
+}
+
+pub fn win_equal(a: str, b: str) -> bool needs { Native, std.mem.Arena } fails { Problem, std.Malformed } {
+    if std.os.target_os() != 2u8 { return std.text.eq_ignore_ascii_case(a,b) }
+    let first = win_wide(a)?
+    defer { win_free(first) }
+    let second = win_wide(b)?
+    defer { win_free(second) }
+    let order = Native.compare(first, -1, second, -1, 1)
+    if order == 0 { fail win_error("CompareStringOrdinal") }
+    order == 2
+}
+
+pub fn win_component_attrs(path: str) -> u32 needs { Native, std.mem.Arena } fails { Problem, std.Malformed } {
+    if std.os.target_os() != 2u8 { fail problem("Windows unavailable") }
+    let wide = win_disk_wide(path)?
+    defer { win_free(wide) }
+    let attr = Native.attrs(wide)
+    if attr == 0xffffffffu32 { fail win_error("stat $path") }
+    if (attr & 0x400u32) != 0 { fail problem("unsupported reparse point: $path") }
+    attr
+}
+
+// Reject junctions on the way to a root as well as inside copied trees.
+pub fn win_validate_path(path: str, parent_only: bool) needs { Native, std.mem.Arena } fails { Problem, std.Malformed } {
+    if std.os.target_os() != 2u8 { fail problem("Windows unavailable") }
+    if !win_absolute(path) { fail problem("expected a local absolute Windows path: $path") }
+    let p = win_slash(path)
+    let root = win_wide(win_native(p[0u64..3u64].clone()))?
+    defer { win_free(root) }
+    let flags: u32 = 0
+    if Native.drive(root) != 3u32 || Native.vol(root, 0, 0, 0, 0, mut flags, 0, 0) == 0 ||
+       (flags & 8u32) == 0 { fail problem("unsupported: local fixed volume with persistent ACLs required") }
+    for i: u64 in 3..p.len {
+        if p.byte(i) == 47u8 { let _ = win_component_attrs(p[0u64..i].clone())? }
+    }
+    if !parent_only { let _ = win_component_attrs(p)? }
+}
+
+pub fn win_check_action(a: Action, dest: str) needs { Native, std.mem.Arena } fails { Problem, std.Malformed } {
+    for i: u64 in 0..a.roots.len() {
+        let r = a.roots[i]
+        if !win_component(r.name) { fail problem("invalid Windows root: ${r.name}") }
+        for j: u64 in 0..i {
+            if win_equal(a.roots[j].name, r.name)? { fail problem("duplicate root: ${r.name}") }
+        }
+        if r.kind == "read" {
+            win_validate_path(r.source, false)?
+            let source = win_slash(r.source)
+            // Casing can change the byte length of a Unicode component.
+            // Compare whole ancestors, never a byte prefix of the path.
+            for k: u64 in 3..dest.len {
+                if dest.byte(k) == 47u8 && win_equal(source, dest[0u64..k].clone())? {
+                    fail problem("input contains staging directory: $source")
+                }
+            }
+        }
+    }
+    for i: u64 in 0..a.env.len() {
+        let e = a.env[i]
+        for j: u64 in 0..i {
+            if win_equal(a.env[j].name, e.name)? { fail problem("duplicate environment name: ${e.name}") }
+        }
+    }
+}

@@ -21,11 +21,13 @@ fn dispatch() -> u8 needs { casket.Native, casket.CopySys, casket.DarwinSys, std
     }
     if std.sys.Fs.stat(file)?.len > 8388608u64 { fail casket.problem("action exceeds 8 MiB") }
     let action: casket.Action = std.json.decode<casket.Action>(std.sys.Fs.read_text(file)?)?
-    // Hold termination signals only in the CLI; library callers own signal policy.
-    let prior: std.sys.SigSet = std.sys.SigSet { words: [0; 16] }
-    let guard: std.sys.SigSet = std.sys.SigSet { words: [0; 16] }
-    guard.words[0] = std.sys.BATCH_GUARD_BITS
-    if std.sys.ProcSys.sigmask(std.sys.SIG_BLOCK, mut guard, mut prior) != 0 { fail casket.problem("signal mask") }
+    if std.os.target_os() != 2u8 {
+        // Hold termination signals only in the CLI; library callers own signal policy.
+        let prior: std.sys.SigSet = std.sys.SigSet { words: [0; 16] }
+        let guard: std.sys.SigSet = std.sys.SigSet { words: [0; 16] }
+        guard.words[0] = std.sys.BATCH_GUARD_BITS
+        if std.sys.ProcSys.sigmask(std.sys.SIG_BLOCK, mut guard, mut prior) != 0 { fail casket.problem("signal mask") }
+    }
     match casket.run(std.sys.Process.self_path()?, action, output, casket.Cancel.PendingSignals)? {
         casket.Outcome.Exited { code } => code,
         casket.Outcome.Signaled { signal } => 128u8 + signal,

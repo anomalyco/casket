@@ -1,0 +1,76 @@
+namespace casket;
+
+// Section objects and directory enumeration handles can retire shortly after
+// the last process exits. Retry removal only in our own disposable workspace.
+pub fn win_discard(path: str) needs { Native, std.sys.Fs, std.sys.Stdio } {
+    if std.os.target_os() != 2u8 { return () }
+    for i: u64 in 0..8u64 {
+        try {
+            std.sys.Fs.remove_tree(path)?
+            return ()
+        } catch {
+            std.sys.IoError { kind, path: failed } => {
+                if i == 7 {
+                    std.sys.Stdio.eprintln("casket: cleanup failed for $failed: $kind")
+                } else {
+                    Native.delay(5u32 << i.to_u32())
+                }
+            },
+        }
+    }
+}
+
+// No POSIX helper on Windows. The calling process owns the sole Job handle;
+// closing it, including by process death, terminates the whole job.
+fn windows_attempt(executable: str, action: Action, dest: str, cancel: Cancel, watcher: std.sys.SignalWatcher)
+    -> Outcome needs { Native, std.sys.Fs, std.sys.Stdio, std.mem.Arena, std.sys.Signals }
+    fails { Problem, std.sys.IoError, std.Malformed } {
+    if std.os.target_os() != 2u8 { fail problem("Windows unavailable") }
+    if !win_absolute(executable) { fail problem("expected absolute path to the Casket executable") }
+    check_roots(action)?
+    win_validate_path(dest, true)?
+    let final_path = win_slash(dest)
+    win_check_action(action, final_path)?
+    if std.sys.Fs.exists(final_path)? { fail problem("output already exists: $dest") }
+    let nonce: u64 = 0
+    if Native.rng(0, mut nonce, 8, 2) != 0 { fail problem("Windows random identity unavailable") }
+    let name = win_wide("Casket.Build.$nonce")?
+    defer { win_free(name) }
+    let sid: u64 = 0
+    let hr = Native.profile(name, name, name, 0, 0, mut sid)
+    if hr != 0 || sid == 0 { fail problem("AppContainer identity unavailable ($hr)") }
+    defer {
+        let _ = Native.free_sid(sid)
+        let rc = Native.delete_profile(name)
+        if rc != 0 { std.sys.Stdio.eprintln("casket: deleting AppContainer profile failed ($rc)") }
+    }
+    let app = sid_string(sid)?
+    let user = owner_sid()?
+    let base = win_workspace(final_path, nonce, user)?
+    let settled = true
+    defer {
+        if settled { win_discard(base) }
+    }
+    let plan = win_stage(action, base, user, app)?
+    let launcher = win_bootstrap(executable, plan, user, app)?
+    let result = windows_launch(launcher, sid, cancel, watcher)?
+    if result is Outcome.Unsettled { .. } { settled = false }
+    if result is Outcome.Exited { code } && code == 0u8 { win_publish(action, plan, final_path, nonce)? }
+    result
+}
+
+pub fn windows_run(executable: str, action: Action, dest: str, cancel: Cancel) -> Outcome
+    needs { Native, std.sys.Fs, std.sys.Stdio, std.mem.Arena }
+    fails { Problem, std.sys.IoError, std.Malformed } {
+    if std.os.target_os() != 2u8 { fail problem("Windows unavailable") }
+    provide { std.sys.SystemProcess, std.sys.SystemSignals } {
+        let signals: std.Vec<std.sys.Signal> = if cancel is Cancel.PendingSignals {
+            [std.sys.Signal.Int, std.sys.Signal.Quit, std.sys.Signal.Term]
+        } else {
+            []
+        }
+        let watcher = std.sys.Signals.open(signals)?
+        defer { let _ = try watcher.close(); () }
+        windows_attempt(executable, action, dest, cancel, watcher)?
+    }
+}

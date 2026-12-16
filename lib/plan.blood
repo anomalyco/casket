@@ -41,11 +41,16 @@ fn render(value: Value, roots: std.Vec<Root>, mounts: std.Vec<Mount>) -> str fai
     let i: u64 = find(roots, value.root)?
     let path: str = mounts[i].path
     if value.suffix == "" { return "${value.text}${path}" }
+    if std.os.target_os() == 2u8 {
+        if mounts[i].file || !win_relative(value.suffix) { fail problem("invalid Windows suffix for ${value.root}") }
+        let sub = win_native(value.suffix)
+        return "${value.text}${path}\\${sub}"
+    }
     if mounts[i].file || !relative(value.suffix) { fail problem("invalid suffix for ${value.root}") }
     "${value.text}${path}/${value.suffix}"
 }
 
-fn check_roots(a: Action) fails { Problem } {
+pub fn check_roots(a: Action) fails { Problem } {
     if a.network != "off" { fail problem("unsupported: network must be off") }
     if a.argv.len() == 0 || a.argv[0].root == "" || a.argv[0].text != "" { fail problem("executable must be a rooted path") }
     if a.cwd.root == "" || a.cwd.text != "" { fail problem("cwd must be a rooted path") }
@@ -55,9 +60,12 @@ fn check_roots(a: Action) fails { Problem } {
         for j: u64 in 0..i {
             if a.roots[j].name == r.name { fail problem("duplicate root: ${r.name}") }
         }
+        if std.os.target_os() == 2u8 && r.at != "" { fail problem("unsupported: exact paths on Windows") }
         if r.at != "" && !absolute(r.at) { fail problem("invalid exact path: ${r.at}") }
         if r.kind == "read" {
-            if !absolute(r.source) { fail problem("read root requires an absolute source: ${r.name}") }
+            if std.os.target_os() == 2u8 {
+                if !win_absolute(r.source) { fail problem("expected absolute Windows source: ${r.source}") }
+            } else if !absolute(r.source) { fail problem("read root requires an absolute source: ${r.name}") }
         } else if r.kind == "copy" {
             let k: u64 = find(a.roots, r.source)?
             if a.roots[k].kind != "read" { fail problem("copy must reference a read root") }
@@ -100,6 +108,10 @@ pub fn prepare(a: Action, base: str) -> Plan needs { std.sys.Fs } fails { Proble
         }
         mounts.push(Mount { host, path, writable, file })
     }
+    resolve_values(a, base, mounts)?
+}
+
+pub fn resolve_values(a: Action, base: str, mounts: std.Vec<Mount>) -> Plan fails { Problem } {
     let argv: std.Vec<str> = std.Vec.new()
     for v in a.argv { argv.push(render(v, a.roots, mounts)?) }
     let cwd: str = render(a.cwd, a.roots, mounts)?
@@ -113,7 +125,7 @@ pub fn prepare(a: Action, base: str) -> Plan needs { std.sys.Fs } fails { Proble
         let val: str = render(e.value, a.roots, mounts)?
         env.push("${e.name}=${val}")
     }
-    Plan { base: base.clone(), mounts, argv, cwd, env }
+    Plan { base: base.clone(), mounts: mounts.clone(), argv, cwd, env }
 }
 
 pub fn materialize(a: Action, plan: Plan) needs { std.sys.Fs, CopySys, std.mem.Arena } fails { std.sys.IoError, std.Malformed, Problem } {

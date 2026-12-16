@@ -1,0 +1,189 @@
+namespace casket;
+
+// ACLs belong exclusively to an attempt: never modify an input, its parents
+// or a destination. A new AppContainer identity is used for every launch.
+pub fn sid_string(sid: u64) -> str needs { Native } fails { Problem, std.Malformed } {
+    if std.os.target_os() != 2u8 { fail problem("Windows unavailable") }
+    let text: u64 = 0
+    if Native.sid_text(sid, mut text) == 0 { fail win_error("ConvertSidToStringSid") }
+    defer { win_free(text) }
+    let buf = SidText { data: [0; 256] }
+    Native.sid_copy(mut buf, text, 256).to_str()?
+}
+
+pub fn owner_sid() -> str needs { Native } fails { Problem, std.Malformed } {
+    if std.os.target_os() != 2u8 { fail problem("Windows unavailable") }
+    let token: TokenUser = TokenUser { words: [0; 16] }
+    let size: u32 = 0
+    // GetCurrentProcessToken() pseudo-handle, TokenUser.
+    if Native.token_user(0xfffffffffffffffc, 1, mut token, 128, mut size) == 0 {
+        fail win_error("GetTokenInformation")
+    }
+    sid_string(token.words[0])?
+}
+
+fn set_acl(path: str, descriptor: str, low: bool) needs { Native, std.mem.Arena } fails { Problem, std.Malformed } {
+    if std.os.target_os() != 2u8 { fail problem("Windows unavailable") }
+    let sd: u64 = 0
+    if Native.security(cstr(descriptor)?, 1, mut sd, 0) == 0 { fail win_error("security descriptor") }
+    defer { win_free(sd) }
+    let file = win_disk_wide(path)?
+    defer { win_free(file) }
+    // Protected DACL plus an inheritable low mandatory label on writable trees.
+    let flags: u32 = if low { 0x80000014u32 } else { 0x80000004u32 }
+    if Native.set_security(file, flags, sd) == 0 { fail win_error("setting private ACL: $path") }
+}
+
+fn stamp(path: str) needs { Native, std.mem.Arena } fails { Problem, std.Malformed } {
+    if std.os.target_os() != 2u8 { fail problem("Windows unavailable") }
+    let file = win_disk_wide(path)?
+    defer { win_free(file) }
+    // FILE_WRITE_ATTRIBUTES, OPEN_EXISTING, BACKUP_SEMANTICS | OPEN_REPARSE_POINT.
+    let opts: FileOptions = FileOptions { flags: 0x02200000 }
+    let h = Native.file(file, 256, 7, 3, mut opts)
+    if h == std.u64.MAX { fail win_error("opening copy for timestamp") }
+    defer { win_close(h) }
+    let epoch: u64 = 116444736000000000u64
+    if Native.set_time(h, 0, 0, mut epoch) == 0 { fail win_error("setting copy timestamp") }
+}
+
+// The caller holds the immutable source for the duration of the walk. Output
+// walks start only after the Job has no processes. Reject all reparse tags.
+fn copy_entry(src: str, dest: str, staging: u64, normalize: bool, acl: str)
+    needs { Native, std.sys.Fs, std.mem.Arena } fails { std.sys.IoError, Problem, std.Malformed } {
+    let attr = win_component_attrs(src)?
+    let info = std.sys.Fs.stat(src)?
+    if (attr & 16u32) != 0 {
+        if info.kind != std.sys.FileKind.Dir || (staging != 0 && info.inode == staging) {
+            fail problem("input contains staging directory: $src")
+        }
+        std.sys.Fs.create_dir(dest)?
+        if acl != "" { set_acl(dest, acl, normalize)? }
+        for entry in std.sys.Fs.list(src)? {
+            if !win_component(entry.name) { fail problem("invalid Windows path component: ${entry.name}") }
+            provide { std.mem.Arena } {
+                copy_entry("${src}/${entry.name}", "${dest}/${entry.name}", staging, normalize, "")?
+            }
+        }
+    } else if info.kind == std.sys.FileKind.File {
+        let _ = std.sys.Fs.copy_file_with(src, dest, std.sys.CopyOptions { mode: std.sys.CopyMode.Default, overwrite: std.sys.CopyOverwrite.FailIfExists })?
+    } else {
+        fail problem("unsupported Windows input: $src")
+    }
+    if normalize { stamp(dest)? }
+}
+
+pub fn win_stage(a: Action, base: str, user: str, app: str) -> Plan
+    needs { Native, std.sys.Fs, std.mem.Arena } fails { Problem, std.sys.IoError, std.Malformed } {
+    let owner = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;$user)"
+    let traversal = "${owner}(A;;GRGX;;;$app)"
+    let read_acl = "${owner}(A;OICI;GRGX;;;$app)"
+    let write_acl = "${owner}(A;OICI;0x1301bf;;;$app)S:(ML;OICI;NW;;;LW)"
+    set_acl(base, traversal, false)?
+    let staging = std.sys.Fs.stat(base)?.inode
+    std.sys.Fs.create_dir("${base}/roots")?
+    set_acl("${base}/roots", traversal, false)?
+    let mounts: std.Vec<Mount> = []
+    for r in a.roots {
+        let host = "${base}/roots/${r.name}"
+        let file = false
+        if r.kind == "read" {
+            let source = win_slash(r.source)
+            file = std.sys.Fs.stat(source)?.kind == std.sys.FileKind.File
+            if file {
+                let parts = std.text.split(source, "/")
+                std.sys.Fs.create_dir(host)?
+                set_acl(host, traversal, false)?
+                host = "${host}/${parts[parts.len() - 1u64]}"
+            }
+            copy_entry(source, host, staging, false, read_acl)?
+            if file { set_acl(host, read_acl, false)? }
+        } else {
+            if r.kind == "copy" {
+                let source = for input in a.roots {
+                    if input.name == r.source { break win_slash(input.source) }
+                } else { fail problem("unknown input") }
+                if std.sys.Fs.stat(source)?.kind != std.sys.FileKind.Dir { fail problem("copy requires directory") }
+                copy_entry(source, host, staging, true, write_acl)?
+            } else {
+                std.sys.Fs.create_dir(host)?
+                set_acl(host, write_acl, true)?
+            }
+        }
+        mounts.push(Mount { path: win_native(host), host, writable: r.kind != "read", file })
+    }
+    let plan = resolve_values(a, base, mounts)?
+    if !std.sys.win_is_native_binary_extension(plan.argv[0]) { fail problem("expected a native .exe") }
+    plan
+}
+
+// Recreate ordinary files in a separate tree to drop attempt ACLs, mandatory
+// labels and hardlink aliases. No destination is visible before MoveFileW.
+pub fn win_publish(a: Action, plan: Plan, dest: str, nonce: u64) needs { std.sys.Stdio, Native, std.sys.Fs, std.mem.Arena } fails { Problem, std.sys.IoError, std.Malformed } {
+    if std.os.target_os() != 2u8 { fail problem("Windows unavailable") }
+    let tree = "${dest}.casket-${nonce}.handoff"
+    std.sys.Fs.create_dir(tree)?
+    defer { win_discard(tree) }
+    for i: u64 in 0..a.roots.len() {
+        let r = a.roots[i]
+        if r.kind == "output" {
+            let root = plan.mounts[i].host
+            if (win_component_attrs(root)? & 16u32) == 0 { fail problem("expected output directory: $root") }
+            copy_entry(root, "${tree}/${r.name}", 0, false, "")?
+        }
+    }
+    let from = win_disk_wide(tree)?
+    defer { win_free(from) }
+    let to = win_disk_wide(dest)?
+    defer { win_free(to) }
+    if Native.move_dir(from, to) == 0 { fail win_error("output handoff") }
+}
+
+// Windows rewrites LOCALAPPDATA, TEMP and TMP at the boundary into an
+// AppContainer. Cross it with the helper, not the tool. A normal child of
+// that helper inherits both restrictions and gets our exact environment.
+pub fn win_bootstrap(executable: str, plan: Plan, user: str, app: str) -> Plan
+    needs { Native, std.sys.Fs, std.mem.Arena } fails { Problem, std.sys.IoError, std.Malformed } {
+    let dir = "${plan.base}/launcher"
+    let local = "${plan.base}/runtime"
+    let owner = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;$user)"
+    std.sys.Fs.create_dir(local)?
+    set_acl(local, "${owner}(A;OICI;0x1301bf;;;$app)S:(ML;OICI;NW;;;LW)", true)?
+    std.sys.Fs.create_dir(dir)?
+    set_acl(dir, "${owner}(A;OICI;GRGX;;;$app)", false)?
+    let exe = "${dir}/runner.exe"
+    let _ = std.sys.Fs.copy_file_with(executable, exe, std.sys.CopyOptions { mode: std.sys.CopyMode.Default })?
+    let request = std.json.encode(plan)
+    if request.len > 8388608u64 { fail problem("request exceeds 8 MiB") }
+    std.sys.write_text("${dir}/request", request)?
+    let data = win_native(local)
+    Plan {
+        base: plan.base.clone(), mounts: [],
+        argv: [win_native(exe), "--casket-helper", dir.clone()],
+        cwd: win_native(dir), env: ["LOCALAPPDATA=$data"],
+    }
+}
+// LLVM calls GetLongPathNameW on its executable. A tool staged below a
+// private user profile cannot inspect all of those ancestors. Prefer a
+// short private directory directly on the output volume. Never grant
+// traversal/listing on any pre-existing host directory.
+pub fn win_workspace(dest: str, nonce: u64, user: str) -> str
+    needs { Native, std.sys.Fs, std.mem.Arena } fails { Problem, std.sys.IoError, std.Malformed } {
+    if std.os.target_os() != 2u8 { fail problem("Windows unavailable") }
+    let drive = dest[0u64..3u64].clone()
+    let base = "${drive}casket-$nonce"
+    let path = ShortPath { units: [0; 64] }
+    let chars = std.sys.utf8_to_utf16_nul(win_native(base))
+    for i: u64 in 0..chars.len() { path.units[i] = chars[i] }
+    let sd: u64 = 0
+    if Native.security(cstr("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;$user)")?, 1, mut sd, 0) == 0 {
+        fail win_error("workspace ACL")
+    }
+    defer { win_free(sd) }
+    let attrs = SecurityAttributes { size: 24, pad: 0, descriptor: sd, inherit: 0, tail: 0 }
+    if Native.private_dir(mut path, mut attrs) != 0 { return base }
+    if Native.last_error() != 5u32 { fail win_error("creating Windows workspace") }
+    let sibling = "${dest}.casket-$nonce"
+    std.sys.Fs.create_dir(sibling)?
+    sibling
+}

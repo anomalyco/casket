@@ -4,7 +4,7 @@ BLOOD_STD_STORE ?= $(HOME)/.local/blood/std-store
 export BLOOD_STD_STORE
 endif
 ENTRY = cli.main
-.PHONY: all test mac-ir
+.PHONY: all test mac-ir windows-ir windows windows-test-bin
 all:
 	mkdir -p build
 	$(BLOOD) load .
@@ -21,3 +21,15 @@ mac-ir:
 	$(BLOOD) load .
 	rm -rf build/mac-ir
 	$(BLOOD) build $(ENTRY) --target aarch64-apple-darwin --emit-ir -o build/mac-ir
+
+windows-ir:
+	mkdir -p build
+	$(BLOOD) load .
+	rm -rf build/windows-ir
+	$(BLOOD) build $(ENTRY) --target x86_64-pc-windows-msvc --emit-ir -o build/windows-ir
+
+windows: windows-ir
+	bash scripts/link-windows.sh
+
+windows-test-bin: windows-ir
+	bash scripts/link-windows.sh --fixture
