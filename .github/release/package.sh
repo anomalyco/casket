@@ -12,35 +12,23 @@ for target in linux-x64 macos-arm64; do
   install -m755 "staging/casket-$target" "staging/pkg/bin/casket-$target"
   tar czf "$base/casket-$v-$target.tar.gz" -C "staging/$target" casket
 done
-cp README.md staging/pkg/
+install -m755 staging/casket.exe staging/pkg/bin/casket-windows-x64.exe
+(cd staging && zip -q -X "$base/casket-$v-windows-x64.zip" casket.exe)
+unzip -p "$base/casket-$v-windows-x64.zip" casket.exe | cmp staging/casket.exe -
+cp README.md WINDOWS.md staging/pkg/
 cat >staging/pkg/package.json <<JSON
 {
   "name": "@anomaly/casket",
   "version": "$v",
-  "description": "Native build isolation for Linux and macOS",
+  "description": "Native build isolation for Linux, macOS and Windows",
   "repository": {"type":"git","url":"git+https://github.com/anomalyco/casket.git"},
   "bin": {"casket": "bin/casket"},
-  "os": ["linux","darwin"],
+  "os": ["linux","darwin","win32"],
   "cpu": ["x64","arm64"],
   "publishConfig": {"access":"public"}
 }
 JSON
-cat >staging/pkg/bin/casket <<'SH'
-#!/bin/sh
-set -eu
-p=$0
-while [ -L "$p" ]; do
-  link=$(readlink "$p")
-  case "$link" in /*) p=$link ;; *) p=$(dirname "$p")/$link ;; esac
-done
-case "$(uname -sm)" in
-  'Linux x86_64') target=linux-x64 ;;
-  'Darwin arm64') target=macos-arm64 ;;
-  *) echo 'Casket requires Linux x86-64 or macOS arm64.' >&2; exit 1 ;;
-esac
-exec "$(dirname "$p")/casket-$target" "$@"
-SH
-chmod 755 staging/pkg/bin/casket
+install -m755 .github/release/casket.cjs staging/pkg/bin/casket
 (cd staging/pkg && npm pack --ignore-scripts --quiet --pack-destination "$base")
 bash .github/release/npm.sh --dry-run --offline
 npm install --prefix staging/smoke --offline --ignore-scripts --no-audit --no-fund "$base/anomaly-casket-$v.tgz"
@@ -107,4 +95,4 @@ else
 fi
 grep -q 'pkgbase = casket-sandbox-bin' dist/.SRCINFO
 ruby -c dist/casket.rb
-(cd dist && sha256sum .SRCINFO PKGBUILD casket.rb *.tar.gz *.tgz > SHA256SUMS)
+(cd dist && sha256sum .SRCINFO PKGBUILD casket.rb *.tar.gz *.zip *.tgz > SHA256SUMS)

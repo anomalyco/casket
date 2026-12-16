@@ -17,9 +17,10 @@ case "$1" in
     sed -i "s/0.0.0-local/$version/" cli/main.blood
     make test
     test "$(build/casket --version)" = "casket $version"
-    make mac-ir
+    make mac-ir windows-ir
     mkdir -p staging
     cp build/casket staging/casket-linux-x64
+    tar czf staging/windows-ir.tar.gz -C build windows-ir
     tar czf staging/mac-ir.tar.gz -C build mac-ir
     ;;
   mac)

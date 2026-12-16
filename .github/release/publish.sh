@@ -9,6 +9,7 @@ case "$1" in
       '{channel:$channel,version:$version,distributions:[{kind:"direct"}]}' > "$RUNNER_TEMP/release.json"
     bash "$client" publish --app casket --artifact cli --release "$RUNNER_TEMP/release.json" \
       --target "linux-x64=dist/casket-$VERSION-linux-x64.tar.gz" \
+      --target "windows-x64=dist/casket-$VERSION-windows-x64.zip" \
       --target "macos-arm64=dist/casket-$VERSION-macos-arm64.tar.gz" --verify-downloads ;;
   aur|npm|brew)
     entry=$(jq -cn --arg kind "$1" --arg version "$VERSION" --arg command "$2" \

@@ -40,6 +40,7 @@ jobs:
       version: ${{ steps.plan.outputs.version }}
       linux: ${{ steps.hash.outputs.linux }}
       ir: ${{ steps.hash.outputs.ir }}
+      win_ir: ${{ steps.hash.outputs.win_ir }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -53,13 +54,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash .github/release/build.sh seed
-      - name: Linux binary, tests and Apple Silicon LLVM IR
+      - name: Linux binary, tests and cross-target LLVM IR
         env:
           VERSION: ${{ steps.plan.outputs.version }}
         run: bash .github/release/build.sh linux
       - id: hash
         run: |
           echo "linux=$(sha256sum staging/casket-linux-x64 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "win_ir=$(sha256sum staging/windows-ir.tar.gz | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           echo "ir=$(sha256sum staging/mac-ir.tar.gz | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -71,6 +73,113 @@ jobs:
           name: ir
           path: staging/mac-ir.tar.gz
           retention-days: 1
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: win-ir
+          path: staging/windows-ir.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+  windows:
+    needs: linux
+    runs-on: windows-2025
+    timeout-minutes: 20
+    outputs:
+      digest: ${{ steps.hash.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: win-ir
+          path: staging
+      - name: Link and test on native Windows
+        env:
+          DIGEST: ${{ needs.linux.outputs.win_ir }}
+          VERSION: ${{ needs.linux.outputs.version }}
+        shell: pwsh
+        run: |
+          if ((Get-FileHash staging/windows-ir.tar.gz).Hash -ne $env:DIGEST) { throw "Windows IR digest mismatch" }
+          tar -xzf staging/windows-ir.tar.gz -C staging
+          if ($LASTEXITCODE) { throw "Cannot extract Windows IR" }
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=amd64 -host_arch=amd64'
+          .\scripts\build-windows.ps1 -IrDirectory staging\windows-ir -Test
+          if ((& .\build\casket.exe --version) -ne "casket $env:VERSION") { throw "Wrong version" }
+      - id: hash
+        run: '"digest=$((Get-FileHash build/casket.exe).Hash.ToLowerInvariant())" >> $env:GITHUB_OUTPUT'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows
+          path: build/casket.exe
+          if-no-files-found: error
+
+  sign-windows:
+    if: github.event_name == 'workflow_dispatch' && !inputs.dry_run && github.ref == 'refs/heads/dev' && github.repository == 'anomalyco/casket'
+    needs: windows
+    runs-on: windows-2025
+    environment: release
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      digest: ${{ steps.hash.outputs.digest }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: windows
+          path: staging
+      - name: Verify signing input
+        env:
+          DIGEST: ${{ needs.windows.outputs.digest }}
+        run: |
+          if (((Get-ChildItem staging -Force).Name -join ',') -ne 'casket.exe') { throw "Unexpected signing inputs" }
+          if ((Get-FileHash staging/casket.exe).Hash -ne $env:DIGEST) { throw "Windows binary digest mismatch" }
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82
+        with:
+          endpoint: ${{ vars.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.AZURE_TRUSTED_SIGNING_ACCOUNT_NAME }}
+          certificate-profile-name: ${{ vars.AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE }}
+          files-folder: ${{ github.workspace }}\staging
+          files-folder-filter: exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          description: Casket
+          description-url: https://github.com/anomalyco/casket
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-cli-credential: false
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+          exclude-interactive-browser-credential: true
+          cache-dependencies: false
+      - id: hash
+        name: Verify Authenticode and timestamp
+        run: |
+          $sig = Get-AuthenticodeSignature staging/casket.exe
+          if ($sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate -or $sig.SignerCertificate.Subject -notmatch 'Anomaly Innovations') {
+            throw "Expected timestamped Anomaly signature"
+          }
+          "digest=$((Get-FileHash staging/casket.exe).Hash.ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: signed-windows
+          path: staging/casket.exe
+          if-no-files-found: error
 
   mac:
     needs: linux
@@ -160,15 +269,27 @@ jobs:
           if-no-files-found: error
 
   check:
-    needs: [linux, mac, sign]
-    if: >-
-      !cancelled() && needs.linux.result == 'success' && needs.mac.result == 'success' &&
-      (needs.sign.result == 'success' || needs.sign.result == 'skipped')
+    needs: [linux, mac, windows, sign, sign-windows]
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
       digest: ${{ steps.hash.outputs.digest }}
     steps:
+      # A skipped required check would let a failed platform through branch protection.
+      - name: Require all native builds and applicable signatures
+        env:
+          LINUX_RESULT: ${{ needs.linux.result }}
+          MAC_RESULT: ${{ needs.mac.result }}
+          WINDOWS_RESULT: ${{ needs.windows.result }}
+          SIGN_MAC: ${{ needs.sign.result }}
+          SIGN_WINDOWS: ${{ needs.sign-windows.result }}
+          SIGN_REQUIRED: ${{ github.event_name == 'workflow_dispatch' && !inputs.dry_run }}
+        run: |
+          [[ "$LINUX_RESULT:$MAC_RESULT:$WINDOWS_RESULT" == success:success:success ]]
+          if [[ $SIGN_REQUIRED == true ]]; then
+            [[ "$SIGN_MAC:$SIGN_WINDOWS" == success:success ]]
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
@@ -180,6 +301,10 @@ jobs:
         with:
           name: ${{ needs.sign.result == 'success' && 'signed' || 'mac' }}
           path: staging
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: ${{ needs.sign-windows.result == 'success' && 'signed-windows' || 'windows' }}
+          path: staging
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24.24.0
@@ -187,11 +312,13 @@ jobs:
       - id: hash
         env:
           LINUX: ${{ needs.linux.outputs.linux }}
+          WIN: ${{ needs.sign-windows.outputs.digest || needs.windows.outputs.digest }}
           MAC: ${{ needs.sign.outputs.digest || needs.mac.outputs.digest }}
           VERSION: ${{ needs.linux.outputs.version }}
         run: |
           echo "$LINUX  staging/casket-linux-x64" | sha256sum -c -
           echo "$MAC  staging/casket-macos-arm64" | sha256sum -c -
+          echo "$WIN  staging/casket.exe" | sha256sum -c -
           bash .github/release/package.sh
           echo "digest=$(sha256sum dist/SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -202,8 +329,8 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [linux, sign, check]
-    if: github.event_name == 'workflow_dispatch' && !inputs.dry_run && github.ref == 'refs/heads/dev' && needs.sign.result == 'success'
+    needs: [linux, sign, sign-windows, check]
+    if: github.event_name == 'workflow_dispatch' && !inputs.dry_run && github.ref == 'refs/heads/dev' && needs.sign.result == 'success' && needs.sign-windows.result == 'success'
     environment: release
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -348,5 +475,5 @@ jobs:
         run: |
           [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           gh api "repos/$GITHUB_REPOSITORY/contents/changelog/$VERSION.md?ref=$GITHUB_SHA" --jq .content | base64 -d > notes.md
-          gh release create "v$VERSION" dist/*.tar.gz dist/*.tgz dist/SHA256SUMS -R "$GITHUB_REPOSITORY" \
+          gh release create "v$VERSION" dist/*.tar.gz dist/*.zip dist/*.tgz dist/SHA256SUMS -R "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --title "Casket $VERSION" --notes-file notes.md
