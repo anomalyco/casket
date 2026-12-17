@@ -49,6 +49,13 @@ int main(int argc, char **argv, char **env) {
         sleep(8);
         return 1;
     }
+    if (!strcmp(mode, "connect")) {
+        int fd = socket(AF_INET, SOCK_STREAM, 0);
+        struct sockaddr_in addr = {.sin_family = AF_INET,
+                                   .sin_port = htons(atoi(argv[15])),
+                                   .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+        return fd >= 0 && connect(fd, (void *)&addr, sizeof addr) == 0 ? 0 : 9;
+    }
     if (strcmp(mode, "check")) return atoi(mode);
 
     char cwd[4096], link[80] = {0};

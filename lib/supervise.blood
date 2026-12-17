@@ -135,7 +135,7 @@ fn isolated(plan: Plan) -> u8 needs { Native, DarwinSys, std.mem.Arena, std.sys.
 
 fn linux_dispatch(plan: Plan) -> u8 needs { Native, DarwinSys, std.mem.Arena, std.sys.Fs, std.sys.Stdio } {
     if std.os.target_os() == 2u8 { return 31u8 }
-    let code: u8 = linux_unshare()
+    let code: u8 = linux_unshare(plan.network == "host")
     if code != 0 { return code }
     let init: i32 = Native.fork()
     if init < 0 { return 45u8 }

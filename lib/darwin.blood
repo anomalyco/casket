@@ -5,7 +5,11 @@ pub extern service DarwinSys {
     fn sandbox_init_with_parameters(profile: std.ffi.CStr, flags: u64, parameters: std.Vec<str>, error: u64) -> i32 = "sandbox_init_with_parameters";
 }
 
-priv const DARWIN_PROFILE_BASE: str = "(version 1)\n(deny default)\n(deny network*)\n(deny file-test-existence (with errno ENOENT))\n(deny file-read* (with errno ENOENT))\n(import \"dyld-support.sb\")\n(allow mach-bootstrap)\n(allow syscall*)\n(allow sysctl-read)\n(allow process-fork)\n(allow signal (target same-sandbox))\n(allow file-test-existence file-read* file-map-executable (subpath \"/usr/lib\") (subpath \"/System/Library\"))\n(allow file-test-existence file-read* file-write* (literal \"/dev/null\"))\n(allow file-test-existence file-read* (literal \"/dev/urandom\") (literal \"/dev/random\") (literal \"/dev/zero\"))\n";
+priv const DARWIN_PROFILE_BASE: str = "(version 1)\n(deny default)\n(deny file-test-existence (with errno ENOENT))\n(deny file-read* (with errno ENOENT))\n(import \"dyld-support.sb\")\n(allow mach-bootstrap)\n(allow syscall*)\n(allow sysctl-read)\n(allow process-fork)\n(allow signal (target same-sandbox))\n(allow file-test-existence file-read* file-map-executable (subpath \"/usr/lib\") (subpath \"/System/Library\"))\n(allow file-test-existence file-read* file-write* (literal \"/dev/null\"))\n(allow file-test-existence file-read* (literal \"/dev/urandom\") (literal \"/dev/random\") (literal \"/dev/zero\"))\n";
+
+// Sockets, name resolution through mDNSResponder and the system resolver and
+// trust configuration. Nothing else on the host becomes readable.
+priv const DARWIN_HOST_NETWORK: str = "(allow network*)\n(allow system-socket)\n(allow mach-lookup (global-name \"com.apple.mDNSResponder\") (global-name \"com.apple.dnssd.service\") (global-name \"com.apple.SystemConfiguration.configd\") (global-name \"com.apple.SystemConfiguration.DNSConfiguration\") (global-name \"com.apple.trustd\") (global-name \"com.apple.trustd.agent\") (global-name \"com.apple.networkd\"))\n(allow file-test-existence file-read* (literal \"/private/etc/hosts\") (literal \"/private/etc/resolv.conf\") (literal \"/private/var/run/resolv.conf\") (literal \"/private/etc/services\") (literal \"/private/etc/protocols\") (subpath \"/private/etc/ssl\") (subpath \"/private/var/db/mds\") (subpath \"/Library/Keychains\") (subpath \"/System/Library/Keychains\"))\n(allow file-test-existence file-read-metadata (literal \"/etc\") (literal \"/var\") (literal \"/private\") (literal \"/private/etc\") (literal \"/private/var\") (literal \"/private/var/run\"))\n";
 
 priv fn check_no_nul(s: str) fails { std.Malformed } {
     for i: u64 in 0u64..s.len {
@@ -28,6 +32,7 @@ priv fn remember_ancestors(mut ancestors: std.Vec<str>, path: str) fails { std.M
 pub fn darwin_enter(plan: Plan) -> u8 needs { DarwinSys, std.mem.Arena } fails { std.Malformed } {
     if std.os.target_os() == 1u8 {
         let profile: str = DARWIN_PROFILE_BASE.clone()
+        profile.push(if plan.network == "host" { DARWIN_HOST_NETWORK } else { "(deny network*)\n" })
         let params: std.Vec<str> = []
         let ancestors: std.Vec<str> = []
         let reads: str = ""

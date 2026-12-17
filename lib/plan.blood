@@ -51,7 +51,8 @@ fn render(value: Value, roots: std.Vec<Root>, mounts: std.Vec<Mount>) -> str fai
 }
 
 pub fn check_roots(a: Action) fails { Problem } {
-    if a.network != "off" { fail problem("unsupported: network must be off") }
+    if a.network != "off" && a.network != "host" { fail problem("unsupported: network must be off or host") }
+    if std.os.target_os() == 2u8 && a.network != "off" { fail problem("unsupported: network must be off on Windows") }
     if a.argv.len() == 0 || a.argv[0].root == "" || a.argv[0].text != "" { fail problem("executable must be a rooted path") }
     if a.cwd.root == "" || a.cwd.text != "" { fail problem("cwd must be a rooted path") }
     for i: u64 in 0..a.roots.len() {
@@ -125,7 +126,7 @@ pub fn resolve_values(a: Action, base: str, mounts: std.Vec<Mount>) -> Plan fail
         let val: str = render(e.value, a.roots, mounts)?
         env.push("${e.name}=${val}")
     }
-    Plan { base: base.clone(), mounts: mounts.clone(), argv, cwd, env }
+    Plan { base: base.clone(), mounts: mounts.clone(), argv, cwd, env, network: a.network.clone() }
 }
 
 pub fn materialize(a: Action, plan: Plan) needs { std.sys.Fs, CopySys, std.mem.Arena } fails { std.sys.IoError, std.Malformed, Problem } {
