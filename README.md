@@ -57,7 +57,7 @@ Example `action.json` (static Linux generator; substitute your own absolute path
 - `output`: writable directory retained as `result/<name>` only on success. Output environment variables are explicit.
 - `text` is a literal. With a `root`, append its resolved location and optionally `/suffix` to `text`, all in a single argument. No shell, PATH search or interpolation. `argv[0]` and `cwd` must be rooted, with no prefix. Provide a pinned shell and utilities like any other inputs.
 - On Linux, roots appear at `/casket/<name>` or the optional absolute `at` path. Declare ELF interpreters, shared libraries, headers, interpreters in shebangs and supporting tools. On Darwin read roots keep their canonical host paths; writable roots use unique private paths. Requests for exact writable paths on Darwin are rejected. Avoid embedding transient paths in results.
-- Only `network: "off"` is supported. There is no fallback to a host process when setup fails.
+- `network` is `"off"` (the default) or `"host"`. `off` gives the workload a private network namespace with no interfaces up, so not even the host's loopback is reachable. `host` keeps the host's network namespace on Linux, and on Darwin allows sockets and the system name resolver (mDNSResponder, `/etc/hosts`, resolver and trust configuration). It is for fetch steps that download pinned dependencies; the filesystem view is unchanged, so provide resolver files such as `/etc/resolv.conf` and a CA bundle as `read` roots. There is no fallback to a host process when setup fails.
 
 ## Library
 

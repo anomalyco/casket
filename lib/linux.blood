@@ -9,13 +9,15 @@ fn proc_write(path: std.ffi.CStr, text: str) -> bool needs { Native } {
     Native.close(fd) == 0 && n == text.len.to_i64()
 }
 
-// CLONE_NEWUSER | NEWNS | NEWPID | NEWIPC | NEWUTS | NEWNET.
-// The next fork creates the namespace init; the launcher stays outside it.
-pub fn linux_unshare() -> u8 needs { Native } {
+// CLONE_NEWUSER | NEWNS | NEWPID | NEWIPC | NEWUTS, plus NEWNET unless the
+// action shares the host network. The next fork creates the namespace init;
+// the launcher stays outside it.
+pub fn linux_unshare(host_network: bool) -> u8 needs { Native } {
     if std.os.target_os() == 1u8 { return 31u8 }
     let uid: u32 = Native.uid()
     let gid: u32 = Native.gid()
-    if Native.unshare(0x7c020000) != 0 { return 31u8 }
+    let flags: i32 = if host_network { 0x3c020000 } else { 0x7c020000 }
+    if Native.unshare(flags) != 0 { return 31u8 }
     if !proc_write(c"/proc/self/setgroups", "deny") ||
        !proc_write(c"/proc/self/uid_map", "0 ${uid} 1\n") ||
        !proc_write(c"/proc/self/gid_map", "0 ${gid} 1\n") { return 32u8 }

@@ -64,6 +64,15 @@ def exercise(cli, base, listener):
             assert (dest / "out/api.c").read_text() == "first"
             assert (dest / "dev/api.h").read_text() == "second"
         assert not select.select([listener], [], [], 0)[0], "host listener was reached"
+        proc, dest = start("offline", "connect")
+        logs, errors = proc.communicate(timeout=10)
+        assert proc.returncode == 9 and not dest.exists(), (logs, errors)
+        assert not select.select([listener], [], [], 0)[0], "host listener was reached"
+        proc, dest = start("online", "connect", {"network": "host"})
+        logs, errors = proc.communicate(timeout=10)
+        assert proc.returncode == 0 and dest.exists(), (logs, errors)
+        assert select.select([listener], [], [], 5)[0], "host network was unreachable"
+        listener.accept()[0].close()
         for code in (7, 127):
             proc, dest = start(f"fail-{code}", str(code))
             logs, errors = proc.communicate(timeout=10)

@@ -40,6 +40,7 @@ pub struct Plan {
     argv: std.Vec<str>,
     cwd: str,
     env: std.Vec<str>,
+    network: str = "off",
 }
 
 /// Literal arguments are never interpreted as shell expressions.
