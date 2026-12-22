@@ -38,6 +38,35 @@ def run(dest, inputs, argv, env, outputs=()):
     return subprocess.check_output([exe, "run", request, dest], timeout=60)
 
 
+def command_line_tools(base):
+    clt = Path("/Library/Developer/CommandLineTools")
+    env = {
+        "PATH": path("clt", "usr/bin"),
+        "SDKROOT": path("clt", "SDKs/MacOSX.sdk"),
+        "DEVELOPER_DIR": path("clt"),
+        "HOME": path("home"),
+        "TMPDIR": path("tmp"),
+    }
+    script = r"""
+set -eu
+printf '%s\n' '#include <stdio.h>' 'int main(void) { puts("C"); }' > hello.c
+clang hello.c -o hello
+./hello
+printf '%s\n' 'int answer(void) { return 42; }' > answer.c
+printf '%s\n' '#include <iostream>' 'extern "C" int answer(void);' \
+    'int main() { std::cout << answer() << std::endl; }' > main.cc
+printf '%s\n' 'all:' > Makefile
+printf '\t%s\n' 'cc -c answer.c' 'ar rc libanswer.a answer.o' 'ranlib libanswer.a' \
+    'c++ main.cc libanswer.a -o app' './app' >> Makefile
+make -s
+python3 -c 'import sys; print(sys.version_info.major)'
+"""
+    inputs = [read("clt", clt), read("shell", "/bin/sh"), read("bash", "/bin/bash")]
+    got = run(base / "clt-build", inputs, [path("shell"), "-c", script], env)
+    assert got == b"C\n42\n3\n", got
+    print("PASS: offline Apple CLT clang, make, cc, ar, ranlib, C++ and python3")
+
+
 def exercise(base):
     src = base / "source files"
     src.mkdir()
@@ -95,3 +124,5 @@ if __name__ == "__main__":
     exe = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory(prefix="casket-cc-") as folder:
         exercise(Path(folder).resolve())
+        if sys.platform == "darwin":
+            command_line_tools(Path(folder).resolve())

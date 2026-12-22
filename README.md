@@ -86,6 +86,43 @@ Linux needs unprivileged user, mount, network, UTS, IPC and PID namespaces, perm
 
 No package store, dependency resolution, cache policy, CPU/time virtualization or guarantee of reproducible bytes. Input retention, SDK selection and shipping a valid runtime closure belong to the caller.
 
+## Apple Command Line Tools on macOS
+
+Opt in with ordinary `read` roots. This fragment runs a shell in a writable
+build directory with the standalone Apple Command Line Tools (CLT), offline:
+
+```json
+{
+  "roots": [
+    {"name":"clt","kind":"read","source":"/Library/Developer/CommandLineTools"},
+    {"name":"shell","kind":"read","source":"/bin/sh"},
+    {"name":"bash","kind":"read","source":"/bin/bash"},
+    {"name":"build","kind":"empty"},
+    {"name":"home","kind":"empty"},
+    {"name":"tmp","kind":"empty"}
+  ],
+  "cwd":{"root":"build"},
+  "argv":[{"root":"shell"},{"text":"-c"},{"text":"clang --version && python3 -V"}],
+  "env":[
+    {"name":"PATH","value":{"root":"clt","suffix":"usr/bin"}},
+    {"name":"SDKROOT","value":{"root":"clt","suffix":"SDKs/MacOSX.sdk"}},
+    {"name":"DEVELOPER_DIR","value":{"root":"clt"}},
+    {"name":"HOME","value":{"root":"home"}},
+    {"name":"TMPDIR","value":{"root":"tmp"}}
+  ],
+  "network":"off"
+}
+```
+
+Use the whole CLT tree for its SDK, libraries and Python framework. Put
+`/Library/Developer/CommandLineTools/usr/bin` first on `PATH`, followed by
+your declared utility directories. For example, use `{"text":"/Library/Developer/CommandLineTools/usr/bin:","root":"tools","suffix":"bin"}`
+for a separate `tools` input. This avoids the `/usr/bin` developer shims,
+`xcrun` and Xcode.app. Make recipes use `/bin/sh`, which on the tested Mac
+executes `/bin/bash`; grant both. Use a `copy` root instead of `empty` for
+an existing source tree. Include the CLT and SDK versions in build cache keys.
+See `tests/toolchain.py` for a complete offline compile, link and run.
+
 ## Compiler smoke test
 
 `python3 tests/toolchain.py "$PWD/build/casket"` builds a library and consumer, removes the build views, relocates the runtime and executes it without the compiler. On macOS this explicitly grants Command Line Tools. On Linux set `CASKET_GCC` to the absolute store path of an existing Nix GCC wrapper; the fixture enumerates its closure with `nix-store` outside Casket.
