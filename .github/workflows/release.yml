@@ -33,7 +33,23 @@ env:
   CHANNEL: ${{ inputs.channel || 'dev' }}
 
 jobs:
+  source-check:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          for script in .github/release/*.sh scripts/*.sh; do bash -n "$script"; done
+          node --check .github/release/casket.cjs
+          python3 -m compileall -q tests
+
   linux:
+    # Only push-capable tokens can read draft assets. Never run PR code with the seed.
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/dev' && github.repository == 'anomalyco/casket'
+    permissions:
+      contents: write
     runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 20
     outputs:
@@ -270,7 +286,7 @@ jobs:
 
   check:
     needs: [linux, mac, windows, sign, sign-windows]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:

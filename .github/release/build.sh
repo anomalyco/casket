@@ -3,7 +3,8 @@ set -euo pipefail
 case "$1" in
   seed)
     file=blood-linux-x64-ci.tar.gz
-    gh release download toolchain-blood-0.0.2 -R "$GITHUB_REPOSITORY" -p "$file" -D "$RUNNER_TEMP"
+    # Draft releases are absent from the by-tag endpoint.
+    gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/882250937" > "$RUNNER_TEMP/$file"
     cd "$RUNNER_TEMP"
     echo "e54c94ba9d7fe688f645e20326b542cfb9616b597212b4c8bbc213ea0e795fea  $file" | sha256sum -c -
     mkdir seed

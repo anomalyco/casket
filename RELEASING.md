@@ -1,6 +1,6 @@
 # Releasing Casket
 
-`dev` is the default and only publishing branch. A push or PR builds and tests without publishing. Run **Release** on `dev` with `channel=stable`, `dry_run=true` to rehearse all three platforms and generate the `packages` artifact. Dry runs use an unsigned distribution build; never ship these files manually.
+`dev` is the default and only publishing branch. A push to `dev` builds and tests without publishing. Pull requests run source checks only while the compiler is private. Run **Release** on `dev` with `channel=stable`, `dry_run=true` to rehearse all three platforms and generate the `packages` artifact. Dry runs use an unsigned distribution build; never ship these files manually.
 
 ```sh
 gh workflow run release.yml --ref dev -f channel=stable -f bump=minor -f dry_run=true
@@ -28,4 +28,4 @@ If npm succeeds and GitHub fails, never run another publish for the same version
 
 ## Toolchain
 
-The private `toolchain-blood-0.0.2` prerelease holds the bootstrap bundle for the build job, not a Casket version. It contains the Linux Blood 0.0.2 compiler, upstream license, `std` at `06e35d0ed7106a829a53524be2e0b570153c9649` and a std-only workspace. The normalized tar before gzip matches the Thermite CI toolchain (`de9109ccf684e75223a49251c78e37771d189225cf5d4ca3186be6a7b8ec5939`). The build script pins the gzip digest and constructs a fresh standard store. The public CI token cannot read the draft. Wait for a verified public Blood toolchain before dispatching a stable build. Never make the private bundle public. Linux emits LLVM IR for macOS arm64 and Windows x64; the native jobs link and test it. The signing and publishing jobs verify artifact digests and do not run the payload.
+The `toolchain-blood-0.0.2` draft holds the bootstrap bundle for the build job, not a Casket version. It contains the Linux Blood 0.0.2 compiler, upstream license, `std` at `06e35d0ed7106a829a53524be2e0b570153c9649` and a std-only workspace. The normalized tar before gzip matches the Thermite CI toolchain (`de9109ccf684e75223a49251c78e37771d189225cf5d4ca3186be6a7b8ec5939`). The build script pins the gzip digest and constructs a fresh standard store. Only the trusted `dev` Linux build gets `contents: write` for draft access. It downloads by asset ID and checks the digest before extraction. Wait for a verified public Blood toolchain before dispatching a stable build. Never make the private bundle public. Linux emits LLVM IR for macOS arm64 and Windows x64; the native jobs link and test it. The signing and publishing jobs verify artifact digests and do not run the payload.
