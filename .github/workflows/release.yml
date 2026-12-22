@@ -285,6 +285,24 @@ jobs:
           if-no-files-found: error
 
   check:
+    needs: [source-check, package]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    outputs:
+      digest: ${{ needs.package.outputs.digest }}
+    steps:
+      - name: Require the applicable checks
+        env:
+          SOURCE: ${{ needs.source-check.result }}
+          PACKAGE: ${{ needs.package.result }}
+        run: |
+          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
+            [[ $SOURCE == success ]]
+          else
+            [[ $PACKAGE == success ]]
+          fi
+
+  package:
     needs: [linux, mac, windows, sign, sign-windows]
     if: ${{ !cancelled() && github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
