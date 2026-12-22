@@ -44,13 +44,15 @@ fn target(plan: Plan) -> i32 needs { Native, DarwinSys, std.mem.Arena } fails { 
     if Native.group(0, 0) != 0 { return 41 }
     let _ = Native.mask(18u32)
     if Native.enter(cstr(plan.cwd)?) != 0 { return 42 }
+    let argv = cstrings(plan.argv)?
+    let env = cstrings(plan.env)?
     let exe: std.ffi.CStr = cstr(plan.argv[0])?
     if std.os.target_os() == 1u8 {
         let rc: u8 = darwin_enter(plan)?
         if rc != 0 { return rc.to_i32() }
     }
     try {
-        let _ = Native.exec(exe, plan.argv, plan.env)?
+        let _ = Native.exec(exe, argv.view_of(), env.view_of())?
         43
     } catch { std.os.Errno { code } => 1000 + code }
 }

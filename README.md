@@ -6,15 +6,12 @@ Run one cooperative build in a fresh native workspace. Casket is a Blood library
 
 For native Windows builds, requirements and tests see [Windows](WINDOWS.md). The instructions below build on a POSIX host.
 
-Use Blood with a compatible standard store. On the development machine:
+Use Blood 0.0.18 with its bundled `std-store` beside the executable and Clang 16+.
+With `blood` on PATH, run `make test`. Otherwise pass
+`make test BLOOD=/absolute/path/to/blood`. Unset `BLOOD_STD_STORE` if it
+points at an older compiler's store.
 
-```sh
-export BLOOD_STD_STORE="$HOME/.local/blood/std-store"
-make BLOOD=blood-s53
-make test BLOOD=blood-s53
-```
-
-`make` prefers `blood` on PATH and otherwise tries `blood-s53`; pass `BUILD_FLAGS=--dev` for an incremental development build. The tests need Python 3 and a C compiler (including static libc on Linux). All launcher code is Blood. `make mac-ir` emits arm64 Darwin LLVM shards; link on a Mac with `clang -Wno-override-module build/mac-ir/*.ll -o build/casket`.
+The tests need Python 3 and a C compiler (including static libc on Linux). All launcher code is Blood. `make mac-ir` emits arm64 Darwin LLVM shards; link on a Mac with `clang -Wno-override-module build/mac-ir/*.ll -o build/casket`.
 
 ## Run
 
@@ -66,7 +63,7 @@ Example `action.json` (static Linux generator; substitute your own absolute path
 
 The [CLI](cli/main.blood) is a separate Blood package exercising the public API. Give the direct dependency `allow_ffi: true` and opt the executable into FFI. Pass the absolute path of the built Casket executable to `casket.run(executable, action, destination, cancel)`; the library uses that executable as its single-use helper. No special entry-point dispatch is needed in your application. Use `Cancel.Never` or `Cancel.Readable { fd }` (readability or closure requests cancellation). On POSIX `Cancel.PendingSignals` is for a CLI that has already blocked HUP, INT and TERM. Windows uses its native console watcher. The caller owns the signal policy.
 
-In an application entry point, provide `casket.Native`, `casket.CopySys`, `std.sys.ProcSys`, `std.sys.SystemFs`, `std.sys.SystemStdio` and `std.mem.Arena`. The application can construct the same action directly instead of parsing a file:
+In an application entry point, provide `casket.Native`, `casket.CopySys`, `casket.DarwinSys`, `std.sys.ProcSys`, `std.sys.SystemProcess`, `std.sys.Signals.Live`, `std.sys.SystemFs`, `std.sys.SystemStdio` and `std.mem.Arena`. Include `std.sys.Signals` in the `needs` of functions calling `casket.run` on every platform. The application can construct the same action directly instead of parsing a file:
 
 ```blood
 let action: casket.Action = casket.Action {

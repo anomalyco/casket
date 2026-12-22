@@ -1,8 +1,4 @@
-BLOOD ?= $(shell command -v blood || command -v blood-s53 || echo blood)
-ifneq ($(wildcard $(HOME)/.local/blood/std-store),)
-BLOOD_STD_STORE ?= $(HOME)/.local/blood/std-store
-export BLOOD_STD_STORE
-endif
+BLOOD ?= blood
 ENTRY = cli.main
 .PHONY: all test mac-ir windows-ir windows windows-test-bin
 all:

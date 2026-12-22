@@ -60,17 +60,15 @@ fn windows_attempt(executable: str, action: Action, dest: str, cancel: Cancel, w
 }
 
 pub fn windows_run(executable: str, action: Action, dest: str, cancel: Cancel) -> Outcome
-    needs { Native, std.sys.Fs, std.sys.Stdio, std.mem.Arena }
+    needs { Native, std.sys.Fs, std.sys.Stdio, std.mem.Arena, std.sys.Signals }
     fails { Problem, std.sys.IoError, std.Malformed } {
     if std.os.target_os() != 2u8 { fail problem("Windows unavailable") }
-    provide { std.sys.SystemProcess, std.sys.SystemSignals } {
-        let signals: std.Vec<std.sys.Signal> = if cancel is Cancel.PendingSignals {
-            [std.sys.Signal.Int, std.sys.Signal.Quit, std.sys.Signal.Term]
-        } else {
-            []
-        }
-        let watcher = std.sys.Signals.open(signals)?
-        defer { let _ = try watcher.close(); () }
-        windows_attempt(executable, action, dest, cancel, watcher)?
+    let signals: std.Vec<std.sys.Signal> = if cancel is Cancel.PendingSignals {
+        [std.sys.Signal.Int, std.sys.Signal.Quit, std.sys.Signal.Term]
+    } else {
+        []
     }
+    let watcher = std.sys.Signals.open(signals)?
+    defer { let _ = try watcher.close(); () }
+    windows_attempt(executable, action, dest, cancel, watcher)?
 }

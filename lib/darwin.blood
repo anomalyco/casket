@@ -2,7 +2,7 @@ namespace casket;
 
 @target(os = "macos")
 pub extern service DarwinSys {
-    fn sandbox_init_with_parameters(profile: std.ffi.CStr, flags: u64, parameters: std.Vec<str>, error: u64) -> i32 = "sandbox_init_with_parameters";
+    fn sandbox_init_with_parameters(profile: std.ffi.CStr, flags: u64, @ptr parameters: [u64], error: u64) -> i32 = "sandbox_init_with_parameters";
 }
 
 priv const DARWIN_PROFILE_BASE: str = "(version 1)\n(deny default)\n(deny file-test-existence (with errno ENOENT))\n(deny file-read* (with errno ENOENT))\n(import \"dyld-support.sb\")\n(allow mach-bootstrap)\n(allow syscall*)\n(allow sysctl-read)\n(allow process-fork)\n(allow signal (target same-sandbox))\n(allow file-test-existence file-read* file-map-executable (subpath \"/usr/lib\") (subpath \"/System/Library\"))\n(allow file-test-existence file-read* file-write* (literal \"/dev/null\"))\n(allow file-test-existence file-read* (literal \"/dev/urandom\") (literal \"/dev/random\") (literal \"/dev/zero\"))\n";
@@ -76,7 +76,8 @@ pub fn darwin_enter(plan: Plan) -> u8 needs { DarwinSys, std.mem.Arena } fails {
         }
         profile.push(")\n")
         let c_profile: std.ffi.CStr = std.ffi.CStr.from_str(profile)?
-        let rc: i32 = DarwinSys.sandbox_init_with_parameters(c_profile, 0u64, params, 0u64)
+        let pointers = cstrings(params)?
+        let rc: i32 = DarwinSys.sandbox_init_with_parameters(c_profile, 0u64, pointers.view_of(), 0u64)
         if rc == 0i32 { return 0u8 }
         return 51u8
     }

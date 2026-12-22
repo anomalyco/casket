@@ -33,7 +33,7 @@ pub extern service Native {
     fn wait(pid: i32, mut status: Word, options: i32) -> i32 fails { std.os.Errno } = "waitpid";
     fn group(pid: i32, pgid: i32) -> i32 = "setpgid";
     fn kill(pid: i32, sig: i32) -> i32 = "kill";
-    fn exec(path: std.ffi.CStr, argv: std.Vec<str>, env: std.Vec<str>) -> i32 fails { std.os.Errno } = "execve";
+    fn exec(path: std.ffi.CStr, @ptr argv: [u64], @ptr env: [u64]) -> i32 fails { std.os.Errno } = "execve";
     fn sockets(domain: i32, kind: i32, protocol: i32, mut fds: Pair) -> i32 = "socketpair";
     fn pipe(mut fds: Pair) -> i32 = "pipe";
     fn fcntl(fd: i32, cmd: i32, ...arg: i32) -> i32 = "fcntl";
@@ -101,4 +101,13 @@ pub fn close_fd(fd: i32) needs { Native } {
 
 pub fn cstr(s: str) -> std.ffi.CStr needs { std.mem.Arena } fails { std.Malformed } {
     std.ffi.CStr.from_str(s)?
+}
+
+// Both execve and sandbox_init_with_parameters expect a NULL-terminated
+// array of pointers. The strings live in the caller's arena through the call.
+pub fn cstrings(values: std.Vec<str>) -> std.Vec<u64> needs { std.mem.Arena } fails { std.Malformed } {
+    let pointers: std.Vec<u64> = []
+    for value in values { pointers.push(cstr(value)?.as_ptr()) }
+    pointers.push(0u64)
+    pointers
 }

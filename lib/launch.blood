@@ -90,8 +90,8 @@ fn spawn(exe: str, base: str, fd: i32) -> i32 needs { Native, std.sys.ProcSys } 
     if actions(mut files, mut attrs, fd) {
         let argv: std.Vec<str> = [exe.clone(), "--casket-helper", base.clone()]
         let env: std.Vec<str> = std.Vec.new()
-        let acts: std.Option<std.sys.SpawnActions> = std.Option.Some { value: files.clone() }
-        let settings: std.Option<std.sys.SpawnAttrs> = std.Option.Some { value: attrs.clone() }
+        let acts: std.Option<std.sys.SpawnActions> = std.Option.Some { value: files }
+        let settings: std.Option<std.sys.SpawnAttrs> = std.Option.Some { value: attrs }
         rc = try { std.sys.ProcSys.spawn_attrs(mut pid, exe, acts, settings, argv, env)? }
             catch { std.os.Errno { code } => code }
     }
