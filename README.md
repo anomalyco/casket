@@ -6,7 +6,7 @@ Run one cooperative build in a fresh native workspace. Casket is a Blood library
 
 For native Windows builds, requirements and tests see [Windows](WINDOWS.md). The instructions below build on a POSIX host.
 
-Use Blood 0.0.18 with its bundled `std-store` beside the executable and Clang 16+.
+Use Blood 0.0.23 with its bundled `std-store` beside the executable and Clang 16+.
 With `blood` on PATH, run `make test`. Otherwise pass
 `make test BLOOD=/absolute/path/to/blood`. Unset `BLOOD_STD_STORE` if it
 points at an older compiler's store.

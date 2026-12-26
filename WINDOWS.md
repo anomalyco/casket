@@ -4,7 +4,7 @@ Casket runs a Windows `.exe` directly, without WSL, a daemon, admin rights or De
 
 ## Build and test
 
-From an x64 Visual Studio developer PowerShell with a matching Blood compiler/standard store, Windows SDK, MSVC CRT, LLVM `clang`, `clang-cl` and `lld-link`:
+From an x64 Visual Studio developer PowerShell with Blood 0.0.23 (and its bundled standard store), Windows SDK, MSVC CRT, LLVM `clang`, `clang-cl` and `lld-link`:
 
 ```powershell
 .\scripts\build-windows.ps1 -Test

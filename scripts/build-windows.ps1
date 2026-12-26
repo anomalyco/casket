@@ -3,10 +3,14 @@
 param([string]$IrDirectory, [switch]$Test, [string]$Blood = 'blood')
 $ErrorActionPreference = 'Stop'
 function Checked([string]$command, [string[]]$arguments) {
+    $global:LASTEXITCODE = 0
     & $command @arguments
     if ($LASTEXITCODE -ne 0) { throw "$command exited $LASTEXITCODE" }
 }
 
+if ($IrDirectory) {
+    $IrDirectory = (Resolve-Path -LiteralPath $IrDirectory).Path
+}
 Push-Location (Join-Path $PSScriptRoot '..')
 try {
     New-Item -ItemType Directory -Force build | Out-Null
