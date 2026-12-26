@@ -1,6 +1,6 @@
 # Releasing Casket
 
-`dev` is the default and only publishing branch. A push to `dev` builds and tests without publishing. Pull requests run source checks only while the compiler is private. Run **Release** on `dev` with `channel=stable`, `dry_run=true` to rehearse all three platforms and generate the `packages` artifact. Dry runs use an unsigned distribution build; never ship these files manually.
+`dev` is the default and only publishing branch. A push to `dev` builds and tests without publishing. Pull requests run source checks and the full build, test and packaging jobs without signing or publishing. Run **Release** on `dev` with `channel=stable`, `dry_run=true` to rehearse all three platforms and generate the `packages` artifact. Dry runs use an unsigned distribution build; never ship these files manually.
 
 ```sh
 gh workflow run release.yml --ref dev -f channel=stable -f bump=minor -f dry_run=true
@@ -28,4 +28,4 @@ If npm succeeds and GitHub fails, never run another publish for the same version
 
 ## Toolchain
 
-The `toolchain-blood-0.0.18` draft holds the original Blood 0.0.18 Linux x86-64 release archive, including its matching standard store. For an upgrade, verify the upstream SHA256SUMS, stage the archive as a private draft and update the asset ID, version and checksum in `.github/release/build.sh`. Only the trusted `dev` Linux build gets `contents: write` for draft access. It downloads by asset ID and checks the digest before extraction. Wait for a verified public Blood toolchain before dispatching a stable build. Never make the private bundle public. Linux emits LLVM IR for macOS arm64 and Windows x64; the native jobs link and test it. The signing and publishing jobs verify artifact digests and do not run the payload.
+CI downloads the public Blood 0.0.23 Linux x86-64 release archive (`blood-0.0.23-linux-x86_64.tar.gz`, including its matching standard store) from `anomalyco/blood` release `v0.0.23` with read-only permissions and verifies its SHA-256 digest before extraction. For an upgrade, verify the upstream `SHA256SUMS.txt` and update the version and checksum in `.github/release/build.sh`. Linux emits LLVM IR for macOS arm64 and Windows x64; the native jobs link and test it. The signing and publishing jobs verify artifact digests and do not run the payload.

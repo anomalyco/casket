@@ -16,6 +16,7 @@ function Save($action, $name) {
 function Run($action, $name, $want) {
     $file = Save $action $name
     $dest = Join-Path $base $name
+    $global:LASTEXITCODE = 0
     & $Casket run $file $dest
     Check ($LASTEXITCODE -eq $want) "$name expected $want, got $LASTEXITCODE"
     Check ((Test-Path $dest) -eq ($want -eq 0)) "$name handoff"
@@ -62,6 +63,8 @@ try {
     $originalRoots = $action.roots
     $action.network = 'on'
     Run $action 'online' 125
+    $action.network = 'host'
+    Run $action 'host-network' 125
     $action.network = 'off'
     $action.env = @(@{name='TEMP';value=@{text='a'}},@{name='temp';value=@{text='b'}})
     Run $action 'duplicate-env' 125
@@ -80,13 +83,25 @@ try {
     $action.argv = @(@{root='src';suffix='absent.exe'})
     Run $action 'missing' 125
     $action.argv = $originalArgv
+    foreach ($badSource in '\\server\share\a.exe','//server/share/a.exe','/??/UNC/server/share/a.exe','\??\C:\Windows\System32\cmd.exe','\\?\C:\Windows\System32\cmd.exe') {
+        $action.roots = @(@{kind='read';name='tool';source=$badSource}) + $originalRoots[1..($originalRoots.Count - 1)]
+        Run $action 'invalid-source' 125
+    }
+    $action.roots = $originalRoots
+    foreach ($badDest in '\\server\share\out','/??/UNC/server/share/out') {
+        $global:LASTEXITCODE = 0
+        & $Casket run "$base\result.json" $badDest
+        Check ($LASTEXITCODE -eq 125) "invalid destination accepted: $badDest"
+    }
     $target = New-Item -ItemType Directory -Path "$base\host"
     $junction = New-Item -ItemType Junction -Path "$src\junction" -Target $target.FullName
     try { Run $action 'junction' 125 } finally { [IO.Directory]::Delete($junction.FullName) }
     $inside = "$src\result"
+    $global:LASTEXITCODE = 0
     & $Casket run "$base\result.json" $inside
     Check ($LASTEXITCODE -eq 125 -and !(Test-Path $inside)) 'staging inside source'
     $old = Get-Content "$base\result\out\a"
+    $global:LASTEXITCODE = 0
     & $Casket run "$base\result.json" "$base\result"
     Check ($LASTEXITCODE -eq 125 -and (Get-Content "$base\result\out\a") -eq $old) 'destination replaced'
     Write-Output 'PASS: rejected paths, junctions, policy and output collisions'
@@ -110,6 +125,7 @@ try {
     Write-Output 'PASS: no-replace race, both outputs from one attempt'
     $action.argv = @(@{root='tool'},@{text='hold'},@{root='out';suffix='pid'})
     $file = Save $action 'interrupt'
+    $global:LASTEXITCODE = 0
     & $Fixture cancel $Casket $file "$base\interrupt"
     Check ($LASTEXITCODE -eq 0 -and !(Test-Path "$base\interrupt")) 'CTRL_BREAK cleanup'
     Write-Output 'PASS: cancellation stops child before returning'
@@ -143,6 +159,7 @@ try {
         }
         Write-Output "PASS: $mode cleanup"
     }
+    $global:LASTEXITCODE = 0
 } finally {
     $listener.Stop()
     $udp.Dispose()

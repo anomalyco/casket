@@ -18,6 +18,7 @@ function Invoke-Action($roots, $argv, $name, $want) {
     }
     $file = "$base\request.json"
     [IO.File]::WriteAllText($file,(ConvertTo-Json -InputObject $action -Compress -Depth 8),$utf8)
+    $global:LASTEXITCODE = 0
     & $Casket run $file "$base\$name"
     if ($LASTEXITCODE -ne $want) { throw "$name expected $want, got $LASTEXITCODE" }
 }
@@ -41,6 +42,7 @@ try {
     Remove-Item -Recurse -Force "$base\compiled"
     Move-Item "$base\linked\out" "$base\moved"
     Invoke-Action @($work,@{kind='read';name='app';source="$base\moved"}) @(@{root='app';suffix='result.exe'}) 'ran' 42
+    $global:LASTEXITCODE = 0
     Write-Output 'PASS: compiled C, linked PE, ran relocated executable without toolchain (exit 42)'
 } finally {
     Remove-Item -Recurse -Force $base -ErrorAction SilentlyContinue
