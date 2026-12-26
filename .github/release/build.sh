@@ -2,11 +2,12 @@
 set -euo pipefail
 case "$1" in
   seed)
-    file=blood-0.0.18-linux-x86_64.tar.gz
-    # Draft releases are absent from the by-tag endpoint.
-    gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/919113146" > "$RUNNER_TEMP/$file"
+    file=blood-0.0.23-linux-x86_64.tar.gz
+    curl -fsSL --retry 3 --max-time 180 \
+      "https://github.com/anomalyco/blood/releases/download/v0.0.23/$file" \
+      -o "$RUNNER_TEMP/$file"
     cd "$RUNNER_TEMP"
-    echo "ec2498ae0e45470468e45f95a1bf99252517fa20f1eee1e14602387c369d0101  $file" | sha256sum -c -
+    echo "22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a  $file" | sha256sum -c -
     mkdir seed
     tar xzf "$file" -C seed
     ;;
@@ -14,7 +15,8 @@ case "$1" in
     version=${VERSION:?}
     [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-dev-[0-9]+)?$ ]]
     export BLOOD="$RUNNER_TEMP/seed/blood" BLOOD_STD_STORE="$RUNNER_TEMP/seed/std-store"
-    [[ $("$BLOOD" --version) == 'blood 0.0.18 '* ]]
+    export BLOOD_CACHE_DIR="$RUNNER_TEMP/blood-cache" BLOOD_DB="$RUNNER_TEMP/blood-store"
+    [[ $("$BLOOD" --version) == 'blood 0.0.23 '* ]]
     sed -i "s/0.0.0-local/$version/" cli/main.blood
     make test
     test "$(build/casket --version)" = "casket $version"
