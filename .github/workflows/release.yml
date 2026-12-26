@@ -46,10 +46,7 @@ jobs:
           python3 -m compileall -q tests
 
   linux:
-    # Only push-capable tokens can read draft assets. Never run PR code with the seed.
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/dev' && github.repository == 'anomalyco/casket'
-    permissions:
-      contents: write
+    if: github.repository == 'anomalyco/casket' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/dev')
     runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 20
     outputs:
@@ -67,8 +64,6 @@ jobs:
           BUMP: ${{ inputs.bump }}
         run: bash .github/release/plan.sh
       - name: Fetch pinned Blood seed
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: bash .github/release/build.sh seed
       - name: Linux binary, tests and cross-target LLVM IR
         env:
@@ -118,13 +113,19 @@ jobs:
         shell: pwsh
         run: |
           if ((Get-FileHash staging/windows-ir.tar.gz).Hash -ne $env:DIGEST) { throw "Windows IR digest mismatch" }
+          $global:LASTEXITCODE = 0
           tar -xzf staging/windows-ir.tar.gz -C staging
-          if ($LASTEXITCODE) { throw "Cannot extract Windows IR" }
-          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0) { throw "Cannot extract Windows IR ($LASTEXITCODE)" }
+          $global:LASTEXITCODE = 0
+          $vsOut = @(& "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)
+          if ($LASTEXITCODE -ne 0 -or $vsOut.Count -eq 0 -or !$vsOut[0]) { throw "Cannot locate Visual Studio C++ tools ($LASTEXITCODE)" }
+          $vs = $vsOut[0]
           Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
           Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=amd64 -host_arch=amd64'
           .\scripts\build-windows.ps1 -IrDirectory staging\windows-ir -Test
-          if ((& .\build\casket.exe --version) -ne "casket $env:VERSION") { throw "Wrong version" }
+          $global:LASTEXITCODE = 0
+          $version = @(& .\build\casket.exe --version)
+          if ($LASTEXITCODE -ne 0 -or ($version -join "`n") -ne "casket $env:VERSION") { throw "Wrong version: $version ($LASTEXITCODE)" }
       - id: hash
         run: '"digest=$((Get-FileHash build/casket.exe).Hash.ToLowerInvariant())" >> $env:GITHUB_OUTPUT'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -297,14 +298,14 @@ jobs:
           PACKAGE: ${{ needs.package.result }}
         run: |
           if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
-            [[ $SOURCE == success ]]
+            [[ $SOURCE == success && $PACKAGE == success ]]
           else
             [[ $PACKAGE == success ]]
           fi
 
   package:
     needs: [linux, mac, windows, sign, sign-windows]
-    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
